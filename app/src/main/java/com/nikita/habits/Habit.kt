@@ -1,10 +1,10 @@
 package com.nikita.habits
-
+ 
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
-
+ 
 data class Habit(
     val id: String,
     val title: String,
@@ -12,7 +12,7 @@ data class Habit(
     val doneDates: Set<String> = emptySet()
 ) {
     fun isDoneToday() = LocalDate.now().toString() in doneDates
-
+ 
     fun streak(): Int {
         var day = LocalDate.now()
         if (day.toString() !in doneDates) day = day.minusDays(1)
@@ -20,11 +20,15 @@ data class Habit(
         while (day.toString() in doneDates) { n++; day = day.minusDays(1) }
         return n
     }
+ 
+    /** Последние n дней, от старого к сегодняшнему. */
+    fun lastDays(n: Int): List<Boolean> =
+        (n - 1 downTo 0).map { LocalDate.now().minusDays(it.toLong()).toString() in doneDates }
 }
-
+ 
 class HabitStore(context: Context) {
     private val prefs = context.getSharedPreferences("habits", Context.MODE_PRIVATE)
-
+ 
     fun load(): List<Habit> {
         val raw = prefs.getString("list", null) ?: return defaults().also { save(it) }
         val arr = JSONArray(raw)
@@ -39,7 +43,7 @@ class HabitStore(context: Context) {
             )
         }
     }
-
+ 
     fun save(list: List<Habit>) {
         val arr = JSONArray()
         list.forEach { h ->
@@ -52,7 +56,7 @@ class HabitStore(context: Context) {
         }
         prefs.edit().putString("list", arr.toString()).apply()
     }
-
+ 
     private fun defaults() = listOf(
         Habit("sleep", "Отбой", "23:00"),
         Habit("wake", "Подъём", "07:00"),
