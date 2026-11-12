@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -71,12 +72,20 @@ private val Scheme = darkColorScheme(
     surfaceContainerHighest = Color(0xFF1A1A1A),
 )
  
+
 @Composable
 fun Theme(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = Scheme,
-    shapes = Shapes(RectangleShape, RectangleShape, RectangleShape, RectangleShape, RectangleShape),
+    shapes = Shapes(
+        small = RoundedCornerShape(0.dp),
+        medium = RoundedCornerShape(0.dp),
+        large = RoundedCornerShape(0.dp),
+        extraSmall = RoundedCornerShape(0.dp),
+        extraLarge = RoundedCornerShape(0.dp)
+    ),
     content = content
 )
+
  
 enum class Screen(val label: String) {
     Today("Сегодня"),
