@@ -1,0 +1,275 @@
+package com.nikita.habits
+
+import android.content.Context
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDate
+
+/** Запись журнала. Через неё отменяются действия и видно, кто что менял (пользователь или, позже, ИИ). */
+data class HistoryEntry(
+    val time: Long,
+    val action: String,          // create, update, delete, done, import
+    val itemId: String,
+    val title: String,
+    val before: JSONObject?,
+    val after: JSONObject?,
+    val detail: String?,         // для done: "2026-11-13:true"
+    val source: String,          // "user", позже "ai"
+    val reverted: Boolean = false,
+)
+
+/**
+ * Единственный источник данных. Интерфейс, уведомления и (позже) ИИ работают только через эти функции.
+ * Хранение: один файл jarvis_data.json с атомарной записью и резервной копией предыдущей версии.
+ */
+class ItemRepository private constructor(private val ctx: Context) {
+
+    companion object {
+        const val SCHEMA = 2
+        private const val MAX_HISTORY = 1000
+
+        @Volatile
+        private var instance: ItemRepository? = null
+
+        fun get(ctx: Context): ItemRepository =
+            instance ?: synchronized(this) {
+                instance ?: ItemRepository(ctx.applicationContext).also { instance = it }
+            }
+    }
+
+    private val file = AtomicFile(File(ctx.filesDir, "jarvis_data.json"))
+    private var items: MutableList<Item> = mutableListOf()
+    private var history: MutableList<HistoryEntry> = mutableListOf()
+
+    init { load() }
+
+    // ---------- чтение ----------
+
+    @Synchronized fun all(): List<Item> = items.toList()
+
+    @Synchronized fun find(id: String): Item? = items.firstOrNull { it.id == id }
+
+    @Synchronized fun history(limit: Int = 100): List<HistoryEntry> = history.takeLast(limit).reversed()
+
+    // ---------- изменение ----------
+
+    @Synchronized fun create(item: Item, source: String = "user"): Item {
+        val now = System.currentTimeMillis()
+        val x = item.copy(createdAt = now, updatedAt = now)
+        items.add(x)
+        log("create", x, null, x.toJson(false), null, source)
+        persist()
+        return x
+    }
+
+    @Synchronized fun update(item: Item, source: String = "user"): Item? {
+        val i = items.indexOfFirst { it.id == item.id }
+        if (i < 0) return null
+        val old = items[i]
+        val x = item.copy(createdAt = old.createdAt, updatedAt = System.currentTimeMillis())
+        items[i] = x
+        log("update", x, old.toJson(false), x.toJson(false), null, source)
+        persist()
+        return x
+    }
+
+    @Synchronized fun delete(id: String, source: String = "user"): Boolean {
+        val i = items.indexOfFirst { it.id == id }
+        if (i < 0) return false
+        val old = items.removeAt(i)
+        log("delete", old, old.toJson(true), null, null, source)
+        persist()
+        return true
+    }
+
+    @Synchronized fun setDone(id: String, date: LocalDate, done: Boolean, source: String = "user"): Item? {
+        val i = items.indexOfFirst { it.id == id }
+        if (i < 0) return null
+        val old = items[i]
+        val d = date.toString()
+        val x = old.copy(
+            doneDates = if (done) old.doneDates + d else old.doneDates - d,
+            updatedAt = System.currentTimeMillis()
+        )
+        items[i] = x
+        log("done", x, null, null, "$d:$done", source)
+        persist()
+        return x
+    }
+
+    @Synchronized fun setStatus(id: String, status: ItemStatus, source: String = "user"): Item? {
+        val x = find(id) ?: return null
+        return update(x.copy(status = status), source)
+    }
+
+    fun archive(id: String, source: String = "user") = setStatus(id, ItemStatus.ARCHIVED, source)
+    fun restore(id: String, source: String = "user") = setStatus(id, ItemStatus.ACTIVE, source)
+
+    /** Отменяет последнее ещё не отменённое действие. Возвращает запись журнала или null, если отменять нечего. */
+    @Synchronized fun undo(): HistoryEntry? {
+        val idx = history.indexOfLast { !it.reverted && it.action in setOf("create", "update", "delete", "done") }
+        if (idx < 0) return null
+        val e = history[idx]
+        val now = System.currentTimeMillis()
+        when (e.action) {
+            "create" -> items.removeAll { it.id == e.itemId }
+            "delete" -> {
+                val b = e.before
+                if (b != null && items.none { it.id == e.itemId }) items.add(itemFromJson(b))
+            }
+            "update" -> {
+                val i = items.indexOfFirst { it.id == e.itemId }
+                val b = e.before
+                if (i >= 0 && b != null) {
+                    val cur = items[i]
+                    items[i] = itemFromJson(b).copy(doneDates = cur.doneDates, createdAt = cur.createdAt, updatedAt = now)
+                }
+            }
+            "done" -> {
+                val parts = e.detail?.split(":")
+                val i = items.indexOfFirst { it.id == e.itemId }
+                if (parts != null && parts.size == 2 && i >= 0) {
+                    val wasDone = parts[1] == "true"
+                    val cur = items[i]
+                    items[i] = cur.copy(
+                        doneDates = if (wasDone) cur.doneDates - parts[0] else cur.doneDates + parts[0],
+                        updatedAt = now
+                    )
+                }
+            }
+        }
+        history[idx] = e.copy(reverted = true)
+        persist()
+        return e
+    }
+
+    // ---------- резервная копия ----------
+
+    @Synchronized fun exportJson(): String = snapshot().toString(2)
+
+    /** Проверяет файл копии, ничего не меняя. Возвращает число записей или null, если это не копия Jarvis. */
+    fun previewImport(text: String): Int? = runCatching {
+        val root = JSONObject(text)
+        require(root.getInt("version") <= SCHEMA)
+        val a = root.getJSONArray("items")
+        (0 until a.length()).forEach { itemFromJson(a.getJSONObject(it)) }
+        a.length()
+    }.getOrNull()
+
+    /** Заменяет все данные данными из копии. Текущие предварительно сохраняются в jarvis_before_import.json. */
+    @Synchronized fun importJson(text: String): Result<Int> = runCatching {
+        val root = JSONObject(text)
+        require(root.getInt("version") <= SCHEMA)
+        val (newItems, newHistory) = readRoot(root)
+        File(ctx.filesDir, "jarvis_before_import.json").writeText(snapshot().toString())
+        items = newItems
+        history = newHistory
+        log("import", null, null, null, "${newItems.size}", "user")
+        persist()
+        items.size
+    }
+
+    // ---------- хранение ----------
+
+    private fun load() {
+        val text = try {
+            if (file.baseFile.exists()) String(file.readFully(), Charsets.UTF_8) else null
+        } catch (e: Exception) { null }
+
+        if (text != null) {
+            val ok = runCatching {
+                val (its, hs) = readRoot(JSONObject(text))
+                items = its
+                history = hs
+                true
+            }.getOrDefault(false)
+            if (ok) return
+            // файл повреждён: сохраняем его рядом для ручного разбора
+            runCatching { File(ctx.filesDir, "jarvis_data.corrupt.json").writeText(text) }
+        }
+        migrateFromPrefs()
+    }
+
+    /** Первый запуск после обновления: забираем данные из старого хранилища (оно остаётся нетронутым). */
+    private fun migrateFromPrefs() {
+        val prefs = ctx.getSharedPreferences("habits", Context.MODE_PRIVATE)
+        val raw = prefs.getString("items", null) ?: prefs.getString("list", null)
+        items = if (raw != null) {
+            runCatching {
+                val a = JSONArray(raw)
+                (0 until a.length()).map { itemFromJson(a.getJSONObject(it)) }.toMutableList()
+            }.getOrDefault(defaults())
+        } else defaults()
+        history = mutableListOf()
+        persist()
+    }
+
+    private fun persist() {
+        val out = file.startWrite()
+        try {
+            out.write(snapshot().toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(out)
+        } catch (e: Exception) {
+            file.failWrite(out)
+        }
+    }
+
+    private fun snapshot() = JSONObject().apply {
+        put("version", SCHEMA)
+        put("exportedAt", System.currentTimeMillis())
+        put("items", JSONArray().also { a -> items.forEach { a.put(it.toJson()) } })
+        put("history", JSONArray().also { a -> history.forEach { a.put(entryToJson(it)) } })
+    }
+
+    private fun readRoot(root: JSONObject): Pair<MutableList<Item>, MutableList<HistoryEntry>> {
+        val a = root.getJSONArray("items")
+        val its = (0 until a.length()).map { itemFromJson(a.getJSONObject(it)) }.toMutableList()
+        val h = root.optJSONArray("history") ?: JSONArray()
+        val hs = (0 until h.length()).map { entryFromJson(h.getJSONObject(it)) }.toMutableList()
+        return its to hs
+    }
+
+    private fun log(action: String, item: Item?, before: JSONObject?, after: JSONObject?, detail: String?, source: String) {
+        history.add(
+            HistoryEntry(
+                System.currentTimeMillis(), action, item?.id ?: "", item?.title ?: "",
+                before, after, detail, source
+            )
+        )
+        if (history.size > MAX_HISTORY) history = history.takeLast(MAX_HISTORY).toMutableList()
+    }
+
+    private fun entryToJson(e: HistoryEntry) = JSONObject().apply {
+        put("t", e.time)
+        put("a", e.action)
+        put("id", e.itemId)
+        put("title", e.title)
+        put("b", e.before ?: JSONObject.NULL)
+        put("af", e.after ?: JSONObject.NULL)
+        put("d", e.detail ?: JSONObject.NULL)
+        put("s", e.source)
+        put("r", e.reverted)
+    }
+
+    private fun entryFromJson(o: JSONObject) = HistoryEntry(
+        time = o.getLong("t"),
+        action = o.getString("a"),
+        itemId = o.optString("id", ""),
+        title = o.optString("title", ""),
+        before = o.optJSONObject("b"),
+        after = o.optJSONObject("af"),
+        detail = if (o.isNull("d")) null else o.getString("d"),
+        source = o.optString("s", "user"),
+        reverted = o.optBoolean("r", false),
+    )
+
+    private fun defaults(): MutableList<Item> = mutableListOf(
+        Item("sleep", title = "Отбой", time = "23:00"),
+        Item("wake", title = "Подъём", time = "07:00"),
+        Item("study", title = "Учёба", time = "18:00"),
+        Item("read", title = "Чтение", time = "21:00"),
+        Item("workout", title = "Тренировка", time = "17:00"),
+    )
+}
