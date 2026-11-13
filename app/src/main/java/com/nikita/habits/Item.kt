@@ -1,17 +1,19 @@
 package com.nikita.habits
 
-import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 
-/** Четыре сущности ежедневника. Сейчас в интерфейсе создаются только привычки. */
+/** Четыре сущности ежедневника. */
 enum class ItemType { EVENT, TASK, HABIT, GOAL }
+
+/** Статус записи. ARCHIVED скрывает запись везде, кроме архива. */
+enum class ItemStatus { ACTIVE, DONE, POSTPONED, ARCHIVED }
 
 /**
  * Единая модель для всех сущностей.
  *  - EVENT: событие: разовое (date) или постоянное (repeatDays), + time
- *  - TASK:  задача с дедлайном, date (+ time), отмечается выполненной
+ *  - TASK:  задача со сроком (date), отмечается выполненной
  *  - HABIT: регулярная, repeatDays (1=пн .. 7=вс), пусто = каждый день
  *  - GOAL:  цель, к ней привязываются другие через goalId
  */
@@ -25,18 +27,27 @@ data class Item(
     val repeatDays: Set<Int> = emptySet(),
     val doneDates: Set<String> = emptySet(),
     val goalId: String? = null,
+    val status: ItemStatus = ItemStatus.ACTIVE,
+    val priority: Int = 0,                  // 0 нет, 1 низкий, 2 средний, 3 высокий
+    val category: String = "",
+    val durationMin: Int? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = createdAt,
 ) {
     /** Выпадает ли запись на день d по расписанию. */
-    fun occursOn(d: LocalDate): Boolean = when (type) {
-        ItemType.HABIT -> repeatDays.isEmpty() || d.dayOfWeek.value in repeatDays
-        ItemType.GOAL -> false
-        // событие: либо по дням недели (постоянное), либо в конкретную дату (разовое)
-        ItemType.EVENT -> if (repeatDays.isNotEmpty()) d.dayOfWeek.value in repeatDays else date == d.toString()
-        ItemType.TASK -> date == d.toString()
+    fun occursOn(d: LocalDate): Boolean {
+        if (status == ItemStatus.ARCHIVED) return false
+        return when (type) {
+            ItemType.HABIT -> repeatDays.isEmpty() || d.dayOfWeek.value in repeatDays
+            ItemType.GOAL -> false
+            ItemType.EVENT -> if (repeatDays.isNotEmpty()) d.dayOfWeek.value in repeatDays else date == d.toString()
+            ItemType.TASK -> date == d.toString()
+        }
     }
 
     /** Показывать ли на главном экране: плюс просроченные и бессрочные невыполненные задачи. */
     fun onToday(today: LocalDate): Boolean {
+        if (status == ItemStatus.ARCHIVED) return false
         if (occursOn(today)) return true
         if (type == ItemType.TASK) {
             val open = doneDates.isEmpty() || isDone(today)
@@ -68,57 +79,48 @@ data class Item(
         (n - 1 downTo 0).map { isDone(LocalDate.now().minusDays(it.toLong())) }
 }
 
-class ItemStore(context: Context) {
-    private val prefs = context.getSharedPreferences("habits", Context.MODE_PRIVATE)
+// ---------- JSON ----------
 
-    fun load(): List<Item> {
-        // новый формат, иначе старый список привычек (миграция), иначе стартовый набор
-        val raw = prefs.getString("items", null) ?: prefs.getString("list", null)
-        if (raw == null) return defaults().also { save(it) }
-        val arr = JSONArray(raw)
-        return (0 until arr.length()).map { parse(arr.getJSONObject(it)) }
-    }
+/** withDone = false для снимков в истории: история выполнения там не нужна и сильно раздувает файл. */
+fun Item.toJson(withDone: Boolean = true): JSONObject = JSONObject().apply {
+    put("id", id)
+    put("type", type.name)
+    put("title", title)
+    put("note", note)
+    put("time", time ?: JSONObject.NULL)
+    put("date", date ?: JSONObject.NULL)
+    put("days", JSONArray(repeatDays.map { it.toString() }))
+    if (withDone) put("done", JSONArray(doneDates.toList()))
+    put("goalId", goalId ?: JSONObject.NULL)
+    put("status", status.name)
+    put("priority", priority)
+    put("category", category)
+    put("duration", durationMin ?: JSONObject.NULL)
+    put("created", createdAt)
+    put("updated", updatedAt)
+}
 
-    fun save(list: List<Item>) {
-        val arr = JSONArray()
-        list.forEach { arr.put(toJson(it)) }
-        prefs.edit().putString("items", arr.toString()).apply()
-    }
-
-    private fun parse(o: JSONObject): Item {
-        fun str(k: String): String? = if (o.isNull(k)) null else o.getString(k)
-        fun strings(k: String): List<String> =
-            o.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
-        return Item(
-            id = o.getString("id"),
-            type = runCatching { ItemType.valueOf(o.optString("type", "HABIT")) }.getOrDefault(ItemType.HABIT),
-            title = o.getString("title"),
-            note = o.optString("note", ""),
-            time = str("time"),
-            date = str("date"),
-            repeatDays = strings("days").map { it.toInt() }.toSet(),
-            doneDates = strings("done").toSet(),
-            goalId = str("goalId"),
-        )
-    }
-
-    private fun toJson(i: Item) = JSONObject().apply {
-        put("id", i.id)
-        put("type", i.type.name)
-        put("title", i.title)
-        put("note", i.note)
-        put("time", i.time ?: JSONObject.NULL)
-        put("date", i.date ?: JSONObject.NULL)
-        put("days", JSONArray(i.repeatDays.map { it.toString() }))
-        put("done", JSONArray(i.doneDates.toList()))
-        put("goalId", i.goalId ?: JSONObject.NULL)
-    }
-
-    private fun defaults() = listOf(
-        Item("sleep", title = "Отбой", time = "23:00"),
-        Item("wake", title = "Подъём", time = "07:00"),
-        Item("study", title = "Учёба", time = "18:00"),
-        Item("read", title = "Чтение", time = "21:00"),
-        Item("workout", title = "Тренировка", time = "17:00"),
+/** Читает и новый формат, и записи из старых версий приложения (недостающие поля получают значения по умолчанию). */
+fun itemFromJson(o: JSONObject): Item {
+    fun str(k: String): String? = if (o.isNull(k)) null else o.getString(k)
+    fun strings(k: String): List<String> =
+        o.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+    val created = o.optLong("created", System.currentTimeMillis())
+    return Item(
+        id = o.getString("id"),
+        type = runCatching { ItemType.valueOf(o.optString("type", "HABIT")) }.getOrDefault(ItemType.HABIT),
+        title = o.getString("title"),
+        note = o.optString("note", ""),
+        time = str("time"),
+        date = str("date"),
+        repeatDays = strings("days").map { it.toInt() }.toSet(),
+        doneDates = strings("done").toSet(),
+        goalId = str("goalId"),
+        status = runCatching { ItemStatus.valueOf(o.optString("status", "ACTIVE")) }.getOrDefault(ItemStatus.ACTIVE),
+        priority = o.optInt("priority", 0),
+        category = o.optString("category", ""),
+        durationMin = if (o.isNull("duration")) null else o.getInt("duration"),
+        createdAt = created,
+        updatedAt = o.optLong("updated", created),
     )
 }
