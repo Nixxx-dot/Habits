@@ -7,6 +7,8 @@ import android.os.Process
 import java.time.LocalDate
 import java.time.ZoneId
 
+data class AppUsage(val pkg: String, val name: String, val minutes: Long)
+
 object ScreenTime {
     fun hasAccess(ctx: Context): Boolean {
         val ops = ctx.getSystemService(AppOpsManager::class.java)
@@ -16,8 +18,8 @@ object ScreenTime {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    /** Список (название приложения, минуты за сегодня), по убыванию. */
-    fun today(ctx: Context): List<Pair<String, Long>> {
+    /** Использование приложений за сегодня, по убыванию. */
+    fun today(ctx: Context): List<AppUsage> {
         val start = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val usm = ctx.getSystemService(UsageStatsManager::class.java)
         val pm = ctx.packageManager
@@ -28,8 +30,8 @@ object ScreenTime {
                 val name = try {
                     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
                 } catch (e: Exception) { pkg }
-                name to list.sumOf { it.totalTimeInForeground } / 60_000
+                AppUsage(pkg, name, list.sumOf { it.totalTimeInForeground } / 60_000)
             }
-            .sortedByDescending { it.second }
+            .sortedByDescending { it.minutes }
     }
 }
