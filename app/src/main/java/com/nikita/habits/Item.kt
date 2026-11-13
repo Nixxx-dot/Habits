@@ -36,7 +36,7 @@ data class Item(
 ) {
     /** Выпадает ли запись на день d по расписанию. */
     fun occursOn(d: LocalDate): Boolean {
-        if (status == ItemStatus.ARCHIVED) return false
+        if (status == ItemStatus.ARCHIVED || status == ItemStatus.POSTPONED) return false
         return when (type) {
             ItemType.HABIT -> repeatDays.isEmpty() || d.dayOfWeek.value in repeatDays
             ItemType.GOAL -> false
@@ -45,18 +45,20 @@ data class Item(
         }
     }
 
-    /** Показывать ли на главном экране: плюс просроченные и бессрочные невыполненные задачи. */
+    /** Показывать ли на главном экране: плюс просроченные невыполненные задачи со сроком. */
     fun onToday(today: LocalDate): Boolean {
-        if (status == ItemStatus.ARCHIVED) return false
+        if (status == ItemStatus.ARCHIVED || status == ItemStatus.POSTPONED) return false
         if (occursOn(today)) return true
         if (type == ItemType.TASK) {
-            val open = doneDates.isEmpty() || isDone(today)
-            val dt = date
-            val due = dt == null || dt < today.toString()
-            return open && due
+            val dt = date ?: return false
+            return dt < today.toString() && (doneDates.isEmpty() || isDone(today))
         }
         return false
     }
+
+    /** Inbox: задача без срока, которую ещё не разложили по времени. */
+    val inInbox: Boolean
+        get() = type == ItemType.TASK && date == null && status == ItemStatus.ACTIVE
 
     fun isDone(d: LocalDate = LocalDate.now()) = d.toString() in doneDates
 
