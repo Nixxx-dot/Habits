@@ -10,7 +10,7 @@ enum class ItemType { EVENT, TASK, HABIT, GOAL }
 
 /**
  * Единая модель для всех сущностей.
- *  - EVENT: разовое событие, date + time
+ *  - EVENT: событие: разовое (date) или постоянное (repeatDays), + time
  *  - TASK:  задача с дедлайном, date (+ time), отмечается выполненной
  *  - HABIT: регулярная, repeatDays (1=пн .. 7=вс), пусто = каждый день
  *  - GOAL:  цель, к ней привязываются другие через goalId
@@ -26,10 +26,25 @@ data class Item(
     val doneDates: Set<String> = emptySet(),
     val goalId: String? = null,
 ) {
+    /** Выпадает ли запись на день d по расписанию. */
     fun occursOn(d: LocalDate): Boolean = when (type) {
         ItemType.HABIT -> repeatDays.isEmpty() || d.dayOfWeek.value in repeatDays
         ItemType.GOAL -> false
-        else -> date == d.toString()
+        // событие: либо по дням недели (постоянное), либо в конкретную дату (разовое)
+        ItemType.EVENT -> if (repeatDays.isNotEmpty()) d.dayOfWeek.value in repeatDays else date == d.toString()
+        ItemType.TASK -> date == d.toString()
+    }
+
+    /** Показывать ли на главном экране: плюс просроченные и бессрочные невыполненные задачи. */
+    fun onToday(today: LocalDate): Boolean {
+        if (occursOn(today)) return true
+        if (type == ItemType.TASK) {
+            val open = doneDates.isEmpty() || isDone(today)
+            val dt = date
+            val due = dt == null || dt < today.toString()
+            return open && due
+        }
+        return false
     }
 
     fun isDone(d: LocalDate = LocalDate.now()) = d.toString() in doneDates
