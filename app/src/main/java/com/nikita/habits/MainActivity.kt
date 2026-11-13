@@ -1,21 +1,27 @@
 package com.nikita.habits
  
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -26,14 +32,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.launch
@@ -45,12 +53,29 @@ import java.util.UUID
 import kotlin.math.roundToInt
  
 class MainActivity : ComponentActivity() {
+ 
+    private val permLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+ 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
-        val store = HabitStore(this)
+ 
+        // Все обычные (runtime) разрешения запрашиваем сразу, для удобства тестирования.
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= 33) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+                add(Manifest.permission.READ_MEDIA_AUDIO)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (wanted.isNotEmpty()) permLauncher.launch(wanted.toTypedArray())
+ 
+        val store = ItemStore(this)
         Reminders.scheduleAll(this, store.load())
         setContent { Theme { App(store) } }
     }
@@ -72,20 +97,12 @@ private val Scheme = darkColorScheme(
     surfaceContainerHighest = Color(0xFF1A1A1A),
 )
  
-
 @Composable
 fun Theme(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = Scheme,
-    shapes = Shapes(
-        small = RoundedCornerShape(0.dp),
-        medium = RoundedCornerShape(0.dp),
-        large = RoundedCornerShape(0.dp),
-        extraSmall = RoundedCornerShape(0.dp),
-        extraLarge = RoundedCornerShape(0.dp)
-    ),
+    shapes = Shapes(RectangleShape, RectangleShape, RectangleShape, RectangleShape, RectangleShape),
     content = content
 )
-
  
 enum class Screen(val label: String) {
     Today("Сегодня"),
@@ -100,19 +117,24 @@ enum class Screen(val label: String) {
  
 private fun toMin(t: String) = t.substring(0, 2).toInt() * 60 + t.substring(3, 5).toInt()
  
-private fun nextUp(habits: List<Habit>): Habit? {
+private fun nextUp(todays: List<Item>): Item? {
     val now = LocalTime.now().let { it.hour * 60 + it.minute }
-    val pending = habits.filter { !it.isDoneToday() && it.time != null }.sortedBy { toMin(it.time!!) }
+    val pending = todays.filter { !it.isDone() && it.time != null }.sortedBy { toMin(it.time!!) }
     return pending.firstOrNull { toMin(it.time!!) >= now } ?: pending.firstOrNull()
 }
  
-private fun dayStreak(habits: List<Habit>): Int {
-    if (habits.isEmpty()) return 0
-    fun allDone(d: LocalDate) = habits.all { d.toString() in it.doneDates }
-    var day = LocalDate.now()
-    if (!allDone(day)) day = day.minusDays(1)
+/** Серия дней, в которые выполнено всё запланированное. Пустые дни пропускаются. */
+private fun dayStreak(items: List<Item>): Int {
+    val today = LocalDate.now()
+    var day = today
     var n = 0
-    while (allDone(day)) { n++; day = day.minusDays(1) }
+    repeat(730) {
+        val s = items.filter { it.occursOn(day) }
+        if (s.isNotEmpty()) {
+            if (s.all { it.isDone(day) }) n++ else if (day != today) return n
+        }
+        day = day.minusDays(1)
+    }
     return n
 }
  
@@ -121,12 +143,13 @@ private fun hm(min: Long) = "${min / 60}:${(min % 60).toString().padStart(2, '0'
 // ---------- главный каркас с боковым меню ----------
  
 @Composable
-fun App(store: HabitStore) {
+fun App(store: ItemStore) {
     val ctx = LocalContext.current
-    var habits by remember { mutableStateOf(store.load()) }
+    var items by remember { mutableStateOf(store.load()) }
     var screen by remember { mutableStateOf(Screen.Today) }
-    var showAdd by remember { mutableStateOf(false) }
-    var toDelete by remember { mutableStateOf<Habit?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Item?>(null) }
+    var toDelete by remember { mutableStateOf<Item?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -138,7 +161,7 @@ fun App(store: HabitStore) {
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
  
-    fun update(new: List<Habit>) { habits = new; store.save(new) }
+    fun update(new: List<Item>) { items = new; store.save(new) }
  
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -183,7 +206,7 @@ fun App(store: HabitStore) {
             floatingActionButton = {
                 if (screen == Screen.Today) {
                     FloatingActionButton(
-                        onClick = { showAdd = true }, shape = RectangleShape,
+                        onClick = { editing = null; showEditor = true }, shape = RectangleShape,
                         containerColor = Color.White, contentColor = Color.Black
                     ) { Icon(Icons.Default.Add, contentDescription = "Добавить") }
                 }
@@ -191,45 +214,47 @@ fun App(store: HabitStore) {
         ) { pad ->
             when (screen) {
                 Screen.Today -> TodayScreen(
-                    habits, tick, ctx, pad,
-                    onToggle = { h ->
+                    items, tick, ctx, pad,
+                    onToggle = { x ->
                         val today = LocalDate.now().toString()
-                        update(habits.map {
-                            if (it.id == h.id)
-                                it.copy(doneDates = if (h.isDoneToday()) it.doneDates - today else it.doneDates + today)
+                        update(items.map {
+                            if (it.id == x.id)
+                                it.copy(doneDates = if (x.isDone()) it.doneDates - today else it.doneDates + today)
                             else it
                         })
                     },
-                    onLongPress = { toDelete = it }
+                    onEdit = { editing = it; showEditor = true }
                 )
                 Screen.ScreenTime -> ScreenTimeScreen(ctx, tick, pad)
                 Screen.Analytics -> Placeholder(pad, "Аналитика", "Нейросеть разберёт твою статистику и подскажет, где ты проседаешь.")
-                Screen.Coach -> Placeholder(pad, "Коуч", "Чат с нейросетью о привычках. Там же можно будет добавлять задачи словами.")
+                Screen.Coach -> Placeholder(pad, "Коуч", "Чат с нейросетью. Там же можно будет добавлять задачи словами.")
                 Screen.Block -> Placeholder(pad, "Блокировка", "Ограничения для отвлекающих приложений.")
-                Screen.Settings -> Placeholder(pad, "Настройки", "Выбор нейросети и ключ доступа.")
+                Screen.Settings -> SettingsScreen(ctx, pad)
             }
         }
     }
  
-    if (showAdd) AddDialog(
-        onDismiss = { showAdd = false },
-        onAdd = { title, time ->
-            val h = Habit(UUID.randomUUID().toString(), title, time)
-            update(habits + h)
-            Reminders.schedule(ctx, h)
-            showAdd = false
-        }
+    if (showEditor) ItemDialog(
+        initial = editing,
+        onDismiss = { showEditor = false },
+        onSave = { saved ->
+            val exists = items.any { it.id == saved.id }
+            update(if (exists) items.map { if (it.id == saved.id) saved else it } else items + saved)
+            Reminders.schedule(ctx, saved)   // пересоздаёт или снимает напоминание
+            showEditor = false
+        },
+        onDelete = { showEditor = false; toDelete = it }
     )
  
     toDelete?.let { h ->
         AlertDialog(
             onDismissRequest = { toDelete = null },
             title = { Text("Удалить «${h.title}»") },
-            text = { Text("Привычка и вся её история пропадут.") },
+            text = { Text("Запись и вся её история пропадут.") },
             confirmButton = {
                 TextButton(onClick = {
                     Reminders.cancel(ctx, h)
-                    update(habits.filter { it.id != h.id })
+                    update(items.filter { it.id != h.id })
                     toDelete = null
                 }) { Text("Удалить") }
             },
@@ -271,14 +296,18 @@ fun WeekDots(days: List<Boolean>) {
  
 @Composable
 fun TodayScreen(
-    habits: List<Habit>, tick: Int, ctx: Context, pad: PaddingValues,
-    onToggle: (Habit) -> Unit, onLongPress: (Habit) -> Unit
+    items: List<Item>, tick: Int, ctx: Context, pad: PaddingValues,
+    onToggle: (Item) -> Unit, onEdit: (Item) -> Unit
 ) {
-    val done = habits.count { it.isDoneToday() }
-    val next = nextUp(habits)
-    val date = remember { LocalDate.now().format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
-    val screenMin = remember(tick) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.second } else -1L }
-    val streak = dayStreak(habits)
+    val today = LocalDate.now()
+    // по времени; записи без времени в конце
+    val todays = items.filter { it.occursOn(today) }
+        .sortedWith(compareBy<Item>({ it.time == null }, { it.time }))
+    val done = todays.count { it.isDone() }
+    val next = nextUp(todays)
+    val date = remember { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
+    val screenMin = remember(tick) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
+    val streak = dayStreak(items)
  
     LazyColumn(Modifier.padding(pad)) {
         item {
@@ -286,7 +315,7 @@ fun TodayScreen(
                 Text("Сегодня", fontSize = 46.sp, fontWeight = FontWeight.Medium, letterSpacing = (-2).sp)
                 Text(date, fontFamily = Mono, fontSize = 13.sp, color = Dim)
                 Spacer(Modifier.height(16.dp))
-                Segments(habits.size, done)
+                Segments(todays.size, done)
                 Spacer(Modifier.height(18.dp))
             }
         }
@@ -307,15 +336,15 @@ fun TodayScreen(
                     )
                 } else {
                     Text(
-                        if (habits.isEmpty()) "добавь первую привычку" else "на сегодня всё",
+                        if (todays.isEmpty()) "на сегодня пусто" else "на сегодня всё",
                         fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.Black
                     )
                 }
             }
         }
-        items(habits, key = { it.id }) { h ->
+        items(todays, key = { it.id }) { x ->
             Box(Modifier.padding(horizontal = 20.dp)) {
-                HabitRow(h, onToggle = { onToggle(h) }, onLongPress = { onLongPress(h) })
+                ItemRow(x, onToggle = { onToggle(x) }, onEdit = { onEdit(x) })
             }
         }
         item {
@@ -341,9 +370,9 @@ fun TodayScreen(
 }
  
 @Composable
-fun HabitRow(h: Habit, onToggle: () -> Unit, onLongPress: () -> Unit) {
-    val done = h.isDoneToday()
-    Column(Modifier.pointerInput(h.id) { detectTapGestures(onLongPress = { onLongPress() }) }) {
+fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
+    val done = x.isDone()
+    Column(Modifier.clickable(onClick = onEdit)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(24.dp).clickable(onClick = onToggle).then(
@@ -355,17 +384,20 @@ fun HabitRow(h: Habit, onToggle: () -> Unit, onLongPress: () -> Unit) {
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(h.title, fontSize = 18.sp, color = if (done) Dim else Color.White)
+                Text(x.title, fontSize = 18.sp, color = if (done) Dim else Color.White)
+                if (x.note.isNotBlank()) {
+                    Text(x.note, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Spacer(Modifier.height(6.dp))
-                WeekDots(h.lastDays(7))
+                WeekDots(x.lastDays(7))
             }
-            Text(h.time ?: "", fontFamily = Mono, fontSize = 15.sp, color = if (done) Dim else Color.White)
+            Text(x.time ?: "—", fontFamily = Mono, fontSize = 15.sp, color = if (done || x.time == null) Dim else Color.White)
         }
         HorizontalDivider(color = Line, thickness = 0.5.dp)
     }
 }
  
-// ---------- экран «Экранное время» ----------
+// ---------- экран «Экранное время» с иконками ----------
  
 @Composable
 fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
@@ -385,24 +417,64 @@ fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
             ) { Text("Открыть настройки") }
         } else {
             val usage = remember(tick) { ScreenTime.today(ctx) }
-            val total = usage.sumOf { it.second }
+            val total = usage.sumOf { it.minutes }
             Text("сегодня всего", fontFamily = Mono, fontSize = 11.sp, color = Dim)
             Text(hm(total), fontFamily = Mono, fontSize = 64.sp, fontWeight = FontWeight.Medium, letterSpacing = (-3).sp)
             Spacer(Modifier.height(20.dp))
-            val max = (usage.firstOrNull()?.second ?: 1L).coerceAtLeast(1L)
+            val max = (usage.firstOrNull()?.minutes ?: 1L).coerceAtLeast(1L)
             LazyColumn {
-                items(usage.take(10)) { (name, min) ->
+                items(usage.take(10), key = { it.pkg }) { u ->
+                    val icon = remember(u.pkg) {
+                        runCatching {
+                            ctx.packageManager.getApplicationIcon(u.pkg).toBitmap(96, 96).asImageBitmap()
+                        }.getOrNull()
+                    }
                     Column(Modifier.padding(vertical = 10.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(name, fontSize = 16.sp)
-                            Text("$min мин", fontFamily = Mono, fontSize = 14.sp, color = Dim)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            if (icon != null) {
+                                Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(32.dp))
+                            } else {
+                                Spacer(Modifier.size(32.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(u.name, fontSize = 16.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${u.minutes} мин", fontFamily = Mono, fontSize = 14.sp, color = Dim)
                         }
                         Spacer(Modifier.height(8.dp))
-                        Segments(10, ((min.toFloat() / max) * 10).roundToInt().coerceIn(1, 10), height = 6.dp, gap = 3.dp)
+                        Segments(10, ((u.minutes.toFloat() / max) * 10).roundToInt().coerceIn(1, 10), height = 6.dp, gap = 3.dp)
                     }
                 }
             }
         }
+    }
+}
+ 
+// ---------- настройки: особые разрешения ----------
+ 
+@Composable
+fun SettingsScreen(ctx: Context, pad: PaddingValues) {
+    val pkg = Uri.parse("package:${ctx.packageName}")
+    fun open(i: Intent) { runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+ 
+    Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
+        Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+        Spacer(Modifier.height(20.dp))
+        Text("разрешения", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+        PermRow("Точные напоминания") {
+            if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
+        }
+        PermRow("Статистика использования") { open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+        PermRow("Поверх других окон") { open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)) }
+        PermRow("Работа в фоне, батарея") { open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
+        PermRow("Все разрешения приложения") { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
+    }
+}
+ 
+@Composable
+fun PermRow(label: String, onClick: () -> Unit) {
+    Column(Modifier.clickable(onClick = onClick)) {
+        Text(label, fontSize = 17.sp, modifier = Modifier.padding(vertical = 16.dp))
+        HorizontalDivider(color = Line, thickness = 0.5.dp)
     }
 }
  
@@ -421,34 +493,103 @@ fun Placeholder(pad: PaddingValues, title: String, text: String) {
     }
 }
  
-// ---------- диалог добавления ----------
+// ---------- редактор: добавление и изменение ----------
  
-private val TIME = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+private val DAY_LABELS = listOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
  
 @Composable
-fun AddDialog(onDismiss: () -> Unit, onAdd: (String, String?) -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var time by remember { mutableStateOf("") }
-    val timeOk = time.isEmpty() || TIME.matches(time)
+fun ItemDialog(
+    initial: Item?,
+    onDismiss: () -> Unit,
+    onSave: (Item) -> Unit,
+    onDelete: (Item) -> Unit
+) {
+    val ctx = LocalContext.current
+    var title by remember { mutableStateOf(initial?.title ?: "") }
+    var note by remember { mutableStateOf(initial?.note ?: "") }
+    var time by remember { mutableStateOf(initial?.time) }
+    var days by remember { mutableStateOf(initial?.repeatDays ?: emptySet()) }
+ 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Новая привычка") },
+        title = { Text(if (initial == null) "Новая привычка" else "Изменить") },
         text = {
-            Column {
-                OutlinedTextField(title, { title = it }, label = { Text("Название") }, singleLine = true)
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    title, { title = it }, label = { Text("Название") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    time, { time = it }, label = { Text("Время, ЧЧ:ММ") },
-                    singleLine = true, isError = !timeOk
+                    note, { note = it }, label = { Text("Примечание") },
+                    minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth()
                 )
+ 
+                Spacer(Modifier.height(16.dp))
+                Text("время (необязательно)", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = {
+                            val cur = time ?: "08:00"
+                            TimePickerDialog(
+                                ctx, { _, h, m -> time = String.format("%02d:%02d", h, m) },
+                                cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
+                            ).show()
+                        },
+                        shape = RectangleShape,
+                        border = BorderStroke(1.dp, Color.White)
+                    ) { Text(time ?: "не задано", fontFamily = Mono) }
+                    if (time != null) {
+                        TextButton(onClick = { time = null }) { Text("убрать") }
+                    }
+                }
+ 
+                Spacer(Modifier.height(16.dp))
+                Text("повтор", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DAY_LABELS.forEachIndexed { i, label ->
+                        val d = i + 1
+                        val on = d in days
+                        Box(
+                            Modifier.weight(1f).height(40.dp)
+                                .then(if (on) Modifier.background(Color.White) else Modifier.border(1.dp, Color.White))
+                                .clickable { days = if (on) days - d else days + d },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontFamily = Mono, fontSize = 12.sp, color = if (on) Color.Black else Color.White)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (days.isEmpty() || days.size == 7) "каждый день" else "только по выбранным дням",
+                    fontSize = 12.sp, color = Dim
+                )
+ 
+                if (initial != null) {
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { onDelete(initial) }) { Text("Удалить") }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = title.isNotBlank() && timeOk,
-                onClick = { onAdd(title.trim(), time.ifEmpty { null }) }
-            ) { Text("Добавить") }
+                enabled = title.isNotBlank(),
+                onClick = {
+                    val base = initial ?: Item(id = UUID.randomUUID().toString(), title = "")
+                    onSave(
+                        base.copy(
+                            title = title.trim(),
+                            note = note.trim(),
+                            time = time,
+                            repeatDays = if (days.size == 7) emptySet() else days
+                        )
+                    )
+                }
+            ) { Text(if (initial == null) "Добавить" else "Сохранить") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
 }
+ 
