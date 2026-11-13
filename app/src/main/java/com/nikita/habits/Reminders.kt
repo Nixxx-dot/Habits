@@ -62,7 +62,7 @@ object Reminders {
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val id = intent.getStringExtra("id") ?: return
-        val item = ItemStore(ctx).load().firstOrNull { it.id == id } ?: return
+        val item = ItemRepository.get(ctx).find(id) ?: return
 
         // если уже отмечено сегодня, не беспокоим
         if (!item.isDone()) {
@@ -88,6 +88,6 @@ class ReminderReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        Reminders.scheduleAll(ctx, ItemStore(ctx).load())
+        Reminders.scheduleAll(ctx, ItemRepository.get(ctx).all())
     }
 }
