@@ -64,13 +64,13 @@ class ItemRepository private constructor(private val ctx: Context) {
         return x
     }
 
-    @Synchronized fun update(item: Item, source: String = "user"): Item? {
+    @Synchronized fun update(item: Item, source: String = "user", action: String = "update"): Item? {
         val i = items.indexOfFirst { it.id == item.id }
         if (i < 0) return null
         val old = items[i]
         val x = item.copy(createdAt = old.createdAt, updatedAt = System.currentTimeMillis())
         items[i] = x
-        log("update", x, old.toJson(false), x.toJson(false), null, source)
+        log(action, x, old.toJson(false), x.toJson(false), null, source)
         persist()
         return x
     }
@@ -91,6 +91,7 @@ class ItemRepository private constructor(private val ctx: Context) {
         val d = date.toString()
         val x = old.copy(
             doneDates = if (done) old.doneDates + d else old.doneDates - d,
+            status = statusAfterDone(old, done),
             updatedAt = System.currentTimeMillis()
         )
         items[i] = x
@@ -101,15 +102,40 @@ class ItemRepository private constructor(private val ctx: Context) {
 
     @Synchronized fun setStatus(id: String, status: ItemStatus, source: String = "user"): Item? {
         val x = find(id) ?: return null
-        return update(x.copy(status = status), source)
+        return update(x.copy(status = status), source, "status")
     }
 
     fun archive(id: String, source: String = "user") = setStatus(id, ItemStatus.ARCHIVED, source)
     fun restore(id: String, source: String = "user") = setStatus(id, ItemStatus.ACTIVE, source)
 
+    /** Перенос на другую дату. Отложенная запись при переносе снова становится активной. История хранит старую и новую дату. */
+    @Synchronized fun reschedule(id: String, newDate: String, source: String = "user"): Item? {
+        val x = find(id) ?: return null
+        val st = if (x.status == ItemStatus.POSTPONED) ItemStatus.ACTIVE else x.status
+        return update(x.copy(date = newDate, status = st), source, "reschedule")
+    }
+
+    /** Отправляет в архив все выполненные записи. Возвращает их число. */
+    @Synchronized fun archiveCompleted(source: String = "user"): Int {
+        val ids = items.filter { it.status == ItemStatus.DONE }.map { it.id }
+        ids.forEach { setStatus(it, ItemStatus.ARCHIVED, source) }
+        return ids.size
+    }
+
+    /** Разовые записи (задачи, события без повтора) при выполнении получают статус DONE, при отмене отметки возвращаются в ACTIVE. */
+    private fun statusAfterDone(x: Item, done: Boolean): ItemStatus {
+        val oneOff = x.type == ItemType.TASK || (x.type == ItemType.EVENT && x.repeatDays.isEmpty())
+        return when {
+            !oneOff -> x.status
+            done -> ItemStatus.DONE
+            x.status == ItemStatus.DONE -> ItemStatus.ACTIVE
+            else -> x.status
+        }
+    }
+
     /** Отменяет последнее ещё не отменённое действие. Возвращает запись журнала или null, если отменять нечего. */
     @Synchronized fun undo(): HistoryEntry? {
-        val idx = history.indexOfLast { !it.reverted && it.action in setOf("create", "update", "delete", "done") }
+        val idx = history.indexOfLast { !it.reverted && it.action in setOf("create", "update", "reschedule", "status", "delete", "done") }
         if (idx < 0) return null
         val e = history[idx]
         val now = System.currentTimeMillis()
@@ -119,7 +145,7 @@ class ItemRepository private constructor(private val ctx: Context) {
                 val b = e.before
                 if (b != null && items.none { it.id == e.itemId }) items.add(itemFromJson(b))
             }
-            "update" -> {
+            "update", "reschedule", "status" -> {
                 val i = items.indexOfFirst { it.id == e.itemId }
                 val b = e.before
                 if (i >= 0 && b != null) {
@@ -135,6 +161,7 @@ class ItemRepository private constructor(private val ctx: Context) {
                     val cur = items[i]
                     items[i] = cur.copy(
                         doneDates = if (wasDone) cur.doneDates - parts[0] else cur.doneDates + parts[0],
+                        status = statusAfterDone(cur, !wasDone),
                         updatedAt = now
                     )
                 }
