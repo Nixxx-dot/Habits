@@ -10,7 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -77,9 +79,9 @@ class MainActivity : ComponentActivity() {
         }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) permLauncher.launch(wanted.toTypedArray())
 
-        val store = ItemStore(this)
-        Reminders.scheduleAll(this, store.load())
-        setContent { Theme { App(store) } }
+        val repo = ItemRepository.get(this)
+        Reminders.scheduleAll(this, repo.all())
+        setContent { Theme { App(repo) } }
     }
 }
 
@@ -155,9 +157,9 @@ private fun hm(min: Long): String {
 // ---------- главный каркас с боковым меню ----------
 
 @Composable
-fun App(store: ItemStore) {
+fun App(repo: ItemRepository) {
     val ctx = LocalContext.current
-    var items by remember { mutableStateOf(store.load()) }
+    var items by remember { mutableStateOf(repo.all()) }
     var screen by remember { mutableStateOf(Screen.Today) }
     var showEditor by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Item?>(null) }
@@ -175,7 +177,7 @@ fun App(store: ItemStore) {
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
 
-    fun update(new: List<Item>) { items = new; store.save(new) }
+    fun refresh() { items = repo.all() }
 
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -233,14 +235,7 @@ fun App(store: ItemStore) {
             when (screen) {
                 Screen.Today -> TodayScreen(
                     items, tick, ctx, pad,
-                    onToggle = { x ->
-                        val today = LocalDate.now().toString()
-                        update(items.map {
-                            if (it.id == x.id)
-                                it.copy(doneDates = if (x.isDone()) it.doneDates - today else it.doneDates + today)
-                            else it
-                        })
-                    },
+                    onToggle = { x -> repo.setDone(x.id, LocalDate.now(), !x.isDone()); refresh() },
                     onEdit = { editing = it; showEditor = true }
                 )
                 Screen.Base -> BaseScreen(items, pad, baseFilter, { baseFilter = it }, onEdit = { editing = it; showEditor = true })
@@ -248,7 +243,7 @@ fun App(store: ItemStore) {
                 Screen.Analytics -> Placeholder(pad, "Аналитика", "Нейросеть разберёт твою статистику и подскажет, где ты проседаешь.")
                 Screen.Coach -> Placeholder(pad, "Коуч", "Чат с нейросетью. Там же можно будет добавлять задачи словами.")
                 Screen.Block -> Placeholder(pad, "Блокировка", "Ограничения для отвлекающих приложений.")
-                Screen.Settings -> SettingsScreen(ctx, pad)
+                Screen.Settings -> SettingsScreen(ctx, repo, pad, onChanged = { refresh() })
             }
         }
     }
@@ -259,8 +254,8 @@ fun App(store: ItemStore) {
         goals = items.filter { it.type == ItemType.GOAL && it.id != editing?.id },
         onDismiss = { showEditor = false },
         onSave = { saved ->
-            val exists = items.any { it.id == saved.id }
-            update(if (exists) items.map { if (it.id == saved.id) saved else it } else items + saved)
+            if (items.any { it.id == saved.id }) repo.update(saved) else repo.create(saved)
+            refresh()
             Reminders.schedule(ctx, saved)   // пересоздаёт или снимает напоминание
             showEditor = false
         },
@@ -275,7 +270,9 @@ fun App(store: ItemStore) {
             confirmButton = {
                 TextButton(onClick = {
                     Reminders.cancel(ctx, h)
-                    update(items.filter { it.id != h.id }.map { if (it.goalId == h.id) it.copy(goalId = null) else it })
+                    items.filter { it.goalId == h.id }.forEach { repo.update(it.copy(goalId = null)) }
+                    repo.delete(h.id)
+                    refresh()
                     toDelete = null
                 }) { Text("Удалить") }
             },
@@ -475,16 +472,50 @@ fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
     }
 }
 
-// ---------- настройки: особые разрешения ----------
+// ---------- настройки: данные и особые разрешения ----------
 
 @Composable
-fun SettingsScreen(ctx: Context, pad: PaddingValues) {
+fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onChanged: () -> Unit) {
     val pkg = Uri.parse("package:${ctx.packageName}")
     fun open(i: Intent) { runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    fun toast(t: String) { Toast.makeText(ctx, t, Toast.LENGTH_LONG).show() }
+    var pendingImport by remember { mutableStateOf<String?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val out = ctx.contentResolver.openOutputStream(uri)
+            val ok = out != null && runCatching {
+                out.use { it.write(repo.exportJson().toByteArray(Charsets.UTF_8)) }
+            }.isSuccess
+            toast(if (ok) "Резервная копия сохранена" else "Не удалось сохранить файл")
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            }.getOrNull()
+            if (text == null) {
+                toast("Не удалось прочитать файл")
+            } else if (repo.previewImport(text) == null) {
+                toast("Это не резервная копия Jarvis")
+            } else {
+                pendingImport = text
+            }
+        }
+    }
 
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
+        Text("данные", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+        PermRow("Сохранить резервную копию") { exportLauncher.launch("jarvis-backup-${LocalDate.now()}.json") }
+        PermRow("Восстановить из копии") { importLauncher.launch(arrayOf("*/*")) }
+        Spacer(Modifier.height(24.dp))
         Text("разрешения", fontFamily = Mono, fontSize = 11.sp, color = Dim)
         PermRow("Точные напоминания") {
             if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
@@ -493,6 +524,36 @@ fun SettingsScreen(ctx: Context, pad: PaddingValues) {
         PermRow("Поверх других окон") { open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)) }
         PermRow("Работа в фоне, батарея") { open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
         PermRow("Все разрешения приложения") { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
+        Spacer(Modifier.height(40.dp))
+    }
+
+    pendingImport?.let { text ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("Восстановить из копии?") },
+            text = {
+                Text(
+                    "Текущие данные (${repo.all().size} записей) будут заменены данными из файла " +
+                        "(${repo.previewImport(text) ?: 0}). Копия текущих сохранится на устройстве."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val old = repo.all()
+                    val r = repo.importJson(text)
+                    pendingImport = null
+                    if (r.isSuccess) {
+                        old.forEach { Reminders.cancel(ctx, it) }
+                        Reminders.scheduleAll(ctx, repo.all())
+                        onChanged()
+                        toast("Восстановлено записей: ${r.getOrNull()}")
+                    } else {
+                        toast("Не удалось восстановить")
+                    }
+                }) { Text("Заменить") }
+            },
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Отмена") } }
+        )
     }
 }
 
