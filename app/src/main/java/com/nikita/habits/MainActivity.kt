@@ -1,5 +1,5 @@
 package com.nikita.habits
- 
+
 import android.Manifest
 import android.app.TimePickerDialog
 import android.content.Context
@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -51,15 +52,15 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
- 
+
 class MainActivity : ComponentActivity() {
- 
+
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
- 
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
- 
+
         // Все обычные (runtime) разрешения запрашиваем сразу, для удобства тестирования.
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
@@ -74,19 +75,20 @@ class MainActivity : ComponentActivity() {
             }
         }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) permLauncher.launch(wanted.toTypedArray())
- 
+
         val store = ItemStore(this)
         Reminders.scheduleAll(this, store.load())
         setContent { Theme { App(store) } }
     }
 }
- 
+
 // ---------- тема: только чёрное, белое и серое ----------
- 
+
 private val Dim = Color(0xFF8A8A8A)
 private val Line = Color(0xFF3A3A3A)
 private val Mono = FontFamily.Monospace
- 
+private val Square = RoundedCornerShape(0.dp)
+
 private val Scheme = darkColorScheme(
     primary = Color.White, onPrimary = Color.Black,
     background = Color.Black, onBackground = Color.White,
@@ -96,14 +98,14 @@ private val Scheme = darkColorScheme(
     surfaceContainerHigh = Color(0xFF111111),
     surfaceContainerHighest = Color(0xFF1A1A1A),
 )
- 
+
 @Composable
 fun Theme(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = Scheme,
-    shapes = Shapes(RectangleShape, RectangleShape, RectangleShape, RectangleShape, RectangleShape),
+    shapes = Shapes(Square, Square, Square, Square, Square),
     content = content
 )
- 
+
 enum class Screen(val label: String) {
     Today("Сегодня"),
     ScreenTime("Экранное время"),
@@ -112,17 +114,17 @@ enum class Screen(val label: String) {
     Block("Блокировка"),
     Settings("Настройки"),
 }
- 
+
 // ---------- помощники ----------
- 
+
 private fun toMin(t: String) = t.substring(0, 2).toInt() * 60 + t.substring(3, 5).toInt()
- 
+
 private fun nextUp(todays: List<Item>): Item? {
     val now = LocalTime.now().let { it.hour * 60 + it.minute }
     val pending = todays.filter { !it.isDone() && it.time != null }.sortedBy { toMin(it.time!!) }
     return pending.firstOrNull { toMin(it.time!!) >= now } ?: pending.firstOrNull()
 }
- 
+
 /** Серия дней, в которые выполнено всё запланированное. Пустые дни пропускаются. */
 private fun dayStreak(items: List<Item>): Int {
     val today = LocalDate.now()
@@ -137,11 +139,11 @@ private fun dayStreak(items: List<Item>): Int {
     }
     return n
 }
- 
+
 private fun hm(min: Long) = "${min / 60}:${(min % 60).toString().padStart(2, '0')}"
- 
+
 // ---------- главный каркас с боковым меню ----------
- 
+
 @Composable
 fun App(store: ItemStore) {
     val ctx = LocalContext.current
@@ -153,16 +155,16 @@ fun App(store: ItemStore) {
     var tick by remember { mutableIntStateOf(0) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
- 
+
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) tick++ }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
- 
+
     fun update(new: List<Item>) { items = new; store.save(new) }
- 
+
     ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = {
@@ -233,7 +235,7 @@ fun App(store: ItemStore) {
             }
         }
     }
- 
+
     if (showEditor) ItemDialog(
         initial = editing,
         onDismiss = { showEditor = false },
@@ -245,7 +247,7 @@ fun App(store: ItemStore) {
         },
         onDelete = { showEditor = false; toDelete = it }
     )
- 
+
     toDelete?.let { h ->
         AlertDialog(
             onDismissRequest = { toDelete = null },
@@ -262,9 +264,9 @@ fun App(store: ItemStore) {
         )
     }
 }
- 
+
 // ---------- сегменты: общий визуальный язык ----------
- 
+
 @Composable
 fun Segments(total: Int, filled: Int, height: Dp = 10.dp, gap: Dp = 4.dp, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -278,7 +280,7 @@ fun Segments(total: Int, filled: Int, height: Dp = 10.dp, gap: Dp = 4.dp, modifi
         }
     }
 }
- 
+
 @Composable
 fun WeekDots(days: List<Boolean>) {
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -291,9 +293,9 @@ fun WeekDots(days: List<Boolean>) {
         }
     }
 }
- 
+
 // ---------- экран «Сегодня» ----------
- 
+
 @Composable
 fun TodayScreen(
     items: List<Item>, tick: Int, ctx: Context, pad: PaddingValues,
@@ -308,7 +310,7 @@ fun TodayScreen(
     val date = remember { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
     val screenMin = remember(tick) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
     val streak = dayStreak(items)
- 
+
     LazyColumn(Modifier.padding(pad)) {
         item {
             Column(Modifier.padding(horizontal = 20.dp)) {
@@ -368,7 +370,7 @@ fun TodayScreen(
         }
     }
 }
- 
+
 @Composable
 fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
     val done = x.isDone()
@@ -396,9 +398,9 @@ fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
         HorizontalDivider(color = Line, thickness = 0.5.dp)
     }
 }
- 
+
 // ---------- экран «Экранное время» с иконками ----------
- 
+
 @Composable
 fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
     val allowed = remember(tick) { ScreenTime.hasAccess(ctx) }
@@ -448,14 +450,14 @@ fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
         }
     }
 }
- 
+
 // ---------- настройки: особые разрешения ----------
- 
+
 @Composable
 fun SettingsScreen(ctx: Context, pad: PaddingValues) {
     val pkg = Uri.parse("package:${ctx.packageName}")
     fun open(i: Intent) { runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
- 
+
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
@@ -469,7 +471,7 @@ fun SettingsScreen(ctx: Context, pad: PaddingValues) {
         PermRow("Все разрешения приложения") { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
     }
 }
- 
+
 @Composable
 fun PermRow(label: String, onClick: () -> Unit) {
     Column(Modifier.clickable(onClick = onClick)) {
@@ -477,9 +479,9 @@ fun PermRow(label: String, onClick: () -> Unit) {
         HorizontalDivider(color = Line, thickness = 0.5.dp)
     }
 }
- 
+
 // ---------- заглушки будущих разделов ----------
- 
+
 @Composable
 fun Placeholder(pad: PaddingValues, title: String, text: String) {
     Column(Modifier.padding(pad).padding(horizontal = 20.dp)) {
@@ -492,11 +494,11 @@ fun Placeholder(pad: PaddingValues, title: String, text: String) {
         Text(text, color = Dim)
     }
 }
- 
+
 // ---------- редактор: добавление и изменение ----------
- 
+
 private val DAY_LABELS = listOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
- 
+
 @Composable
 fun ItemDialog(
     initial: Item?,
@@ -509,7 +511,7 @@ fun ItemDialog(
     var note by remember { mutableStateOf(initial?.note ?: "") }
     var time by remember { mutableStateOf(initial?.time) }
     var days by remember { mutableStateOf(initial?.repeatDays ?: emptySet()) }
- 
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Новая привычка" else "Изменить") },
@@ -524,7 +526,7 @@ fun ItemDialog(
                     note, { note = it }, label = { Text("Примечание") },
                     minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth()
                 )
- 
+
                 Spacer(Modifier.height(16.dp))
                 Text("время (необязательно)", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -543,7 +545,7 @@ fun ItemDialog(
                         TextButton(onClick = { time = null }) { Text("убрать") }
                     }
                 }
- 
+
                 Spacer(Modifier.height(16.dp))
                 Text("повтор", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                 Spacer(Modifier.height(6.dp))
@@ -566,7 +568,7 @@ fun ItemDialog(
                     if (days.isEmpty() || days.size == 7) "каждый день" else "только по выбранным дням",
                     fontSize = 12.sp, color = Dim
                 )
- 
+
                 if (initial != null) {
                     Spacer(Modifier.height(12.dp))
                     TextButton(onClick = { onDelete(initial) }) { Text("Удалить") }
@@ -592,4 +594,3 @@ fun ItemDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
 }
- 
