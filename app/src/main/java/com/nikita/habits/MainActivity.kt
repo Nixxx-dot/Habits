@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -114,11 +115,13 @@ enum class Screen(val label: String) {
     Today("Сегодня"),
     Base("Расписание"),
     Inbox("Inbox"),
+    Search("Поиск"),
     ScreenTime("Экранное время"),
     Analytics("Аналитика"),
     Coach("Коуч"),
     Block("Блокировка"),
     Archive("Архив"),
+    History("История"),
     Settings("Настройки"),
 }
 
@@ -186,6 +189,24 @@ fun App(repo: ItemRepository) {
 
     fun refresh() { items = repo.all() }
     val inboxCount = items.count { it.inInbox }
+    val snackbar = remember { SnackbarHostState() }
+
+    /** Отменяет последнее действие из журнала и приводит напоминания в порядок. */
+    fun undoLast() {
+        val e = repo.undo() ?: return
+        val x = repo.find(e.itemId)
+        if (x != null) Reminders.schedule(ctx, x) else Reminders.cancel(ctx, Item(id = e.itemId, title = ""))
+        refresh()
+    }
+
+    fun toastUndo(msg: String, undoable: Boolean = true) {
+        scope.launch {
+            val r = snackbar.showSnackbar(
+                msg, actionLabel = if (undoable) "Отменить" else null, duration = SnackbarDuration.Short
+            )
+            if (r == SnackbarResult.ActionPerformed) undoLast()
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -195,13 +216,13 @@ fun App(repo: ItemRepository) {
                     "привычки", fontFamily = Mono, fontSize = 13.sp, color = Dim,
                     modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 20.dp)
                 )
-                Screen.values().forEach { s ->
+                Screen.values().filter { it != Screen.Search }.forEach { s ->
                     val sel = s == screen
                     Box(
                         Modifier.fillMaxWidth()
                             .background(if (sel) Color.White else Color.Black)
                             .clickable { screen = s; scope.launch { drawer.close() } }
-                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                            .padding(horizontal = 20.dp, vertical = 14.dp)
                     ) {
                         Text(
                             s.label + (if (s == Screen.Inbox && inboxCount > 0) "  $inboxCount" else ""), fontSize = 20.sp, fontWeight = FontWeight.Medium,
@@ -214,6 +235,7 @@ fun App(repo: ItemRepository) {
     ) {
         Scaffold(
             containerColor = Color.Black,
+            snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
@@ -223,6 +245,10 @@ fun App(repo: ItemRepository) {
                     Icon(
                         Icons.Default.Menu, contentDescription = "Меню", tint = Color.White,
                         modifier = Modifier.size(28.dp).clickable { scope.launch { drawer.open() } }
+                    )
+                    Icon(
+                        Icons.Default.Search, contentDescription = "Поиск", tint = Color.White,
+                        modifier = Modifier.size(28.dp).clickable { screen = Screen.Search }
                     )
                     
                 }
@@ -256,11 +282,13 @@ fun App(repo: ItemRepository) {
                     onEdit = { editing = it; showEditor = true },
                     onChangeTime = { x, t ->
                         repo.update(x.copy(time = t))
+                        toastUndo("Время изменено")
                         repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
                         refresh()
                     },
                     onMoveDay = { x, d ->
                         repo.reschedule(x.id, d)
+                        toastUndo("Перенесено")
                         repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
                         refresh()
                     }
@@ -273,6 +301,7 @@ fun App(repo: ItemRepository) {
                     },
                     onSchedule = { x, date ->
                         repo.reschedule(x.id, date)
+                        toastUndo("Перенесено в расписание")
                         repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
                         refresh()
                     },
@@ -282,14 +311,17 @@ fun App(repo: ItemRepository) {
                 Screen.Analytics -> Placeholder(pad, "Аналитика", "Нейросеть разберёт твою статистику и подскажет, где ты проседаешь.")
                 Screen.Coach -> Placeholder(pad, "Коуч", "Чат с нейросетью. Там же можно будет добавлять задачи словами.")
                 Screen.Block -> Placeholder(pad, "Блокировка", "Ограничения для отвлекающих приложений.")
+                Screen.Search -> SearchScreen(items, pad, onEdit = { editing = it; showEditor = true })
+                Screen.History -> HistoryScreen(repo, items, pad, onUndo = { undoLast() })
                 Screen.Archive -> ArchiveScreen(
                     items, pad,
                     onRestore = { x ->
                         repo.restore(x.id)
+                        toastUndo("Возвращено из архива")
                         repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
                         refresh()
                     },
-                    onArchiveCompleted = { repo.archiveCompleted(); refresh() },
+                    onArchiveCompleted = { val n = repo.archiveCompleted(); refresh(); toastUndo("В архиве: $n", false) },
                     onEdit = { editing = it; showEditor = true }
                 )
                 Screen.Settings -> SettingsScreen(ctx, repo, pad, onChanged = { refresh() })
@@ -306,8 +338,10 @@ fun App(repo: ItemRepository) {
         categories = items.map { it.category }.filter { it.isNotBlank() }.distinct(),
         onDismiss = { showEditor = false },
         onSave = { saved ->
-            if (items.any { it.id == saved.id }) repo.update(saved) else repo.create(saved)
+            val existed = items.any { it.id == saved.id }
+            if (existed) repo.update(saved) else repo.create(saved)
             refresh()
+            toastUndo(if (existed) "Сохранено" else "Добавлено")
             Reminders.schedule(ctx, saved)   // пересоздаёт или снимает напоминание
             showEditor = false
         },
@@ -315,10 +349,10 @@ fun App(repo: ItemRepository) {
         onQuick = { act, x ->
             showEditor = false
             when (act) {
-                QuickAction.TOMORROW -> repo.reschedule(x.id, LocalDate.now().plusDays(1).toString())
-                QuickAction.POSTPONE -> repo.setStatus(x.id, ItemStatus.POSTPONED)
-                QuickAction.RESTORE -> repo.setStatus(x.id, ItemStatus.ACTIVE)
-                QuickAction.ARCHIVE -> repo.setStatus(x.id, ItemStatus.ARCHIVED)
+                QuickAction.TOMORROW -> { repo.reschedule(x.id, LocalDate.now().plusDays(1).toString()); toastUndo("Перенесено на завтра") }
+                QuickAction.POSTPONE -> { repo.setStatus(x.id, ItemStatus.POSTPONED); toastUndo(if (x.type == ItemType.HABIT) "На паузе" else "Отложено") }
+                QuickAction.RESTORE -> { repo.setStatus(x.id, ItemStatus.ACTIVE); toastUndo("Возвращено") }
+                QuickAction.ARCHIVE -> { repo.setStatus(x.id, ItemStatus.ARCHIVED); toastUndo("В архиве") }
             }
             repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
             refresh()
@@ -337,6 +371,7 @@ fun App(repo: ItemRepository) {
                     Reminders.cancel(ctx, h)
                     items.filter { it.goalId == h.id }.forEach { repo.update(it.copy(goalId = null)) }
                     repo.delete(h.id)
+                    toastUndo("Удалено: ${h.title}")
                     refresh()
                     toDelete = null
                 }) { Text("Удалить") }
@@ -762,7 +797,7 @@ fun BaseScreen(
 private fun Item.meta(includeType: Boolean): String {
     val parts = mutableListOf<String>()
     if (includeType) parts.add(typeName(type))
-    if (priority > 0) parts.add("!".repeat(priority))
+    if (priority > 0 && type == ItemType.TASK) parts.add("!".repeat(priority))
     if (durationMin != null) parts.add(hm(durationMin.toLong()))
     if (category.isNotBlank()) parts.add("#$category")
     return parts.joinToString(" · ")
@@ -1247,6 +1282,163 @@ fun WeekView(all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit, onOp
     }
 }
 
+// ---------- поиск ----------
+
+@Composable
+private fun SelChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .then(if (selected) Modifier.background(Color.White) else Modifier.border(1.dp, Color.White))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) { Text(label, fontFamily = Mono, fontSize = 11.sp, color = if (selected) Color.Black else Color.White) }
+}
+
+@Composable
+fun SearchScreen(all: List<Item>, pad: PaddingValues, onEdit: (Item) -> Unit) {
+    var q by remember { mutableStateOf(SearchQuery()) }
+    val results = search(all, q)
+    val categories = all.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
+
+    LazyColumn(Modifier.padding(pad)) {
+        item {
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                Text("Поиск", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    q.text, { q = q.copy(text = it) },
+                    placeholder = { Text("Название, заметка, категория") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Text("тип", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Chip("все", q.type == null, 10.sp) { q = q.copy(type = null) }
+                    ItemType.values().forEach { t -> Chip(typePlural(t), q.type == t, 10.sp) { q = q.copy(type = t) } }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("статус", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StatusFilter.values().forEach { f -> Chip(f.label, q.status == f, 10.sp) { q = q.copy(status = f) } }
+                }
+
+                if (categories.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("категория", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SelChip("все", q.category == null) { q = q.copy(category = null) }
+                        categories.forEach { c ->
+                            SelChip("#$c", q.category == c) { q = q.copy(category = if (q.category == c) null else c) }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("сортировка", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SortMode.values().forEach { m -> Chip(m.label, q.sort == m, 10.sp) { q = q.copy(sort = m) } }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text("найдено: ${results.size}", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+                Spacer(Modifier.height(6.dp))
+            }
+            HorizontalDivider(color = Line, thickness = 0.5.dp)
+        }
+        items(results, key = { it.id }) { x ->
+            Column(Modifier.clickable { onEdit(x) }) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+                    Text(
+                        typeName(x.type) + if (x.status == ItemStatus.ARCHIVED) " · в архиве" else "",
+                        fontFamily = Mono, fontSize = 11.sp, color = Dim
+                    )
+                    Text(x.title, fontSize = 18.sp, color = if (x.status == ItemStatus.ARCHIVED) Dim else Color.White)
+                    if (x.note.isNotBlank()) {
+                        Text(x.note, fontSize = 12.sp, color = Dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    val sum = x.summary()
+                    if (sum.isNotEmpty()) Text(sum, fontFamily = Mono, fontSize = 12.sp, color = Dim)
+                    val m = x.meta(false)
+                    if (m.isNotEmpty()) Text(m, fontFamily = Mono, fontSize = 12.sp, color = Dim)
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
+            }
+        }
+        item {
+            if (results.isEmpty()) Text("Ничего не найдено.", color = Dim, modifier = Modifier.padding(20.dp))
+            Spacer(Modifier.height(40.dp))
+        }
+    }
+}
+
+// ---------- история действий ----------
+
+private fun historyLabel(e: HistoryEntry): String {
+    val base = when (e.action) {
+        "create" -> "создано"
+        "update" -> "изменено"
+        "reschedule" -> "перенесено"
+        "status" -> "статус"
+        "delete" -> "удалено"
+        "done" -> if (e.detail?.endsWith("true") == true) "отмечено" else "отметка снята"
+        "import" -> "восстановление из копии"
+        else -> e.action
+    }
+    return base + (if (e.source != "user") " · ИИ" else "") + (if (e.reverted) " · отменено" else "")
+}
+
+@Composable
+fun HistoryScreen(repo: ItemRepository, items: List<Item>, pad: PaddingValues, onUndo: () -> Unit) {
+    val entries = remember(items) { repo.history(100) }
+    val fmt = remember { DateTimeFormatter.ofPattern("dd.MM HH:mm") }
+    val undoable = setOf("create", "update", "reschedule", "status", "delete", "done")
+
+    Column(Modifier.padding(pad)) {
+        Column(Modifier.padding(horizontal = 20.dp)) {
+            Text("История", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onUndo,
+                enabled = entries.any { !it.reverted && it.action in undoable },
+                shape = RectangleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            ) { Text("Отменить последнее действие") }
+            Spacer(Modifier.height(8.dp))
+        }
+        LazyColumn {
+            items(entries) { e ->
+                val time = java.time.Instant.ofEpochMilli(e.time).atZone(java.time.ZoneId.systemDefault()).format(fmt)
+                Column {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                        Row {
+                            Text(time, fontFamily = Mono, fontSize = 11.sp, color = Dim, modifier = Modifier.width(88.dp))
+                            Text(
+                                historyLabel(e), fontFamily = Mono, fontSize = 11.sp,
+                                color = if (e.reverted) Dim else Color.White
+                            )
+                        }
+                        Text(
+                            e.title.ifBlank { "—" }, fontSize = 16.sp,
+                            color = if (e.reverted) Dim else Color.White
+                        )
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
+                }
+            }
+            item {
+                if (entries.isEmpty()) Text("Пока пусто.", color = Dim, modifier = Modifier.padding(20.dp))
+                Spacer(Modifier.height(40.dp))
+            }
+        }
+    }
+}
+
 // ---------- редактор: все типы, периодичность, приоритет, длительность, категория, быстрые действия ----------
 
 enum class QuickAction { TOMORROW, POSTPONE, RESTORE, ARCHIVE }
@@ -1331,6 +1523,7 @@ fun ItemDialog(
                     }
                 }
 
+                if (type == ItemType.TASK) {
                 Spacer(Modifier.height(16.dp))
                 Text("приоритет", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                 Spacer(Modifier.height(6.dp))
@@ -1338,6 +1531,7 @@ fun ItemDialog(
                     listOf("нет", "!", "!!", "!!!").forEachIndexed { i, l ->
                         Chip(l, priority == i, 12.sp) { priority = i }
                     }
+                }
                 }
 
                 if (type != ItemType.GOAL) {
@@ -1508,7 +1702,7 @@ fun ItemDialog(
                             title = title.trim(),
                             note = note.trim(),
                             category = category.trim(),
-                            priority = priority,
+                            priority = if (type == ItemType.TASK) priority else 0,
                             durationMin = if (type == ItemType.GOAL) null else duration,
                             time = if (type == ItemType.GOAL) null else time,
                             date = when {
