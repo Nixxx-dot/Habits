@@ -43,7 +43,9 @@ class ItemRepository private constructor(private val ctx: Context) {
     private var items: MutableList<Item> = mutableListOf()
     private var history: MutableList<HistoryEntry> = mutableListOf()
 
-    init { load() }
+    private var ready = false
+
+    init { load(); ready = true }
 
     // ---------- чтение ----------
 
@@ -241,6 +243,8 @@ class ItemRepository private constructor(private val ctx: Context) {
         } catch (e: Exception) {
             file.failWrite(out)
         }
+        // после каждого изменения обновляем виджет (пока идёт загрузка, не трогаем)
+        if (ready) runCatching { TodayWidget.refresh(ctx) }
     }
 
     private fun snapshot() = JSONObject().apply {
