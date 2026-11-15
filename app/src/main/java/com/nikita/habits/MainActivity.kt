@@ -169,6 +169,10 @@ fun App(repo: ItemRepository) {
     var toDelete by remember { mutableStateOf<Item?>(null) }
     var newType by remember { mutableStateOf(ItemType.HABIT) }
     var baseFilter by remember { mutableStateOf<ItemType?>(null) }
+    var scheduleMode by remember { mutableStateOf(ScheduleMode.Day) }
+    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
+    var newDate by remember { mutableStateOf<String?>(null) }
+    var statsFor by remember { mutableStateOf<Item?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -228,7 +232,9 @@ fun App(repo: ItemRepository) {
                     FloatingActionButton(
                         onClick = {
                             editing = null
-                            newType = if (screen == Screen.Base) baseFilter ?: ItemType.HABIT else ItemType.HABIT
+                            val inPlanner = screen == Screen.Base && scheduleMode != ScheduleMode.All
+                            newType = if (screen == Screen.Base) (if (inPlanner) ItemType.EVENT else baseFilter ?: ItemType.HABIT) else ItemType.HABIT
+                            newDate = if (inPlanner) selectedDate.toString() else null
                             showEditor = true
                         }, shape = RectangleShape,
                         containerColor = Color.White, contentColor = Color.Black
@@ -242,15 +248,31 @@ fun App(repo: ItemRepository) {
                     onToggle = { x -> repo.setDone(x.id, LocalDate.now(), !x.isDone()); refresh() },
                     onEdit = { editing = it; showEditor = true }
                 )
-                Screen.Base -> BaseScreen(items, pad, baseFilter, { baseFilter = it }, onEdit = { editing = it; showEditor = true })
+                Screen.Base -> ScheduleScreen(
+                    items, pad,
+                    mode = scheduleMode, onMode = { scheduleMode = it },
+                    date = selectedDate, onDate = { selectedDate = it },
+                    filter = baseFilter, onFilter = { baseFilter = it },
+                    onEdit = { editing = it; showEditor = true },
+                    onChangeTime = { x, t ->
+                        repo.update(x.copy(time = t))
+                        repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
+                        refresh()
+                    },
+                    onMoveDay = { x, d ->
+                        repo.reschedule(x.id, d)
+                        repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
+                        refresh()
+                    }
+                )
                 Screen.Inbox -> InboxScreen(
                     items, pad,
                     onAdd = { text ->
                         repo.create(Item(id = UUID.randomUUID().toString(), type = ItemType.TASK, title = text))
                         refresh()
                     },
-                    onSchedule = { x, offset ->
-                        repo.reschedule(x.id, LocalDate.now().plusDays(offset.toLong()).toString())
+                    onSchedule = { x, date ->
+                        repo.reschedule(x.id, date)
                         repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
                         refresh()
                     },
@@ -278,6 +300,8 @@ fun App(repo: ItemRepository) {
     if (showEditor) ItemDialog(
         initial = editing,
         defaultType = newType,
+        defaultDate = newDate,
+        onStats = { showEditor = false; statsFor = it },
         goals = items.filter { it.type == ItemType.GOAL && it.id != editing?.id },
         categories = items.map { it.category }.filter { it.isNotBlank() }.distinct(),
         onDismiss = { showEditor = false },
@@ -300,6 +324,8 @@ fun App(repo: ItemRepository) {
             refresh()
         }
     )
+
+    statsFor?.let { StatsDialog(it) { statsFor = null } }
 
     toDelete?.let { h ->
         AlertDialog(
@@ -663,7 +689,7 @@ private fun Item.summary(): String {
     val days = if (repeatDays.isEmpty()) null else repeatDays.sorted().joinToString(" ") { DAY_LABELS[it - 1] }
     val parts = mutableListOf<String>()
     when (type) {
-        ItemType.HABIT -> parts.add(days ?: "каждый день")
+        ItemType.HABIT -> parts.add(if (intervalDays != null) "каждые $intervalDays дн" else (days ?: "каждый день"))
         ItemType.EVENT -> parts.add(days ?: date?.let { dateShort(it) } ?: "без даты")
         ItemType.TASK -> parts.add(date?.let { "до " + dateShort(it) } ?: "без срока")
         ItemType.GOAL -> if (date != null) parts.add("до " + dateShort(date))
@@ -690,7 +716,7 @@ fun BaseScreen(
 
     Column(Modifier.padding(pad)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("Расписание", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Chip("все", filter == null, 10.sp) { onFilter(null) }
@@ -710,7 +736,11 @@ fun BaseScreen(
                         val m = x.meta(false)
                         if (m.isNotEmpty()) Text(m, fontFamily = Mono, fontSize = 12.sp, color = Dim)
                         if (x.type == ItemType.GOAL) {
-                            Text("связано: ${all.count { it.goalId == x.id }}", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+                            val gp = goalProgress(x, all)
+                            Spacer(Modifier.height(6.dp))
+                            Segments(10, (gp.fraction * 10).roundToInt(), height = 6.dp, gap = 3.dp)
+                            Spacer(Modifier.height(4.dp))
+                            Text(goalLine(gp), fontFamily = Mono, fontSize = 12.sp, color = Dim)
                         }
                         if (goal != null) Text("цель: ${goal.title}", fontFamily = Mono, fontSize = 12.sp, color = Dim)
                     }
@@ -751,11 +781,12 @@ private fun SmallButton(label: String, onClick: () -> Unit) {
 fun InboxScreen(
     all: List<Item>, pad: PaddingValues,
     onAdd: (String) -> Unit,
-    onSchedule: (Item, Int) -> Unit,
+    onSchedule: (Item, String) -> Unit,
     onEdit: (Item) -> Unit
 ) {
     val inbox = all.filter { it.inInbox }.sortedByDescending { it.createdAt }
     var text by remember { mutableStateOf("") }
+    val ctx = LocalContext.current
 
     Column(Modifier.padding(pad)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
@@ -793,9 +824,19 @@ fun InboxScreen(
                             if (m.isNotEmpty()) Text(m, fontFamily = Mono, fontSize = 11.sp, color = Dim)
                         }
                         Spacer(Modifier.width(8.dp))
-                        SmallButton("сегодня") { onSchedule(x, 0) }
+                        SmallButton("сегодня") { onSchedule(x, LocalDate.now().toString()) }
                         Spacer(Modifier.width(6.dp))
-                        SmallButton("завтра") { onSchedule(x, 1) }
+                        SmallButton("завтра") { onSchedule(x, LocalDate.now().plusDays(1).toString()) }
+                        Spacer(Modifier.width(6.dp))
+                        SmallButton("дата") {
+                            val now = LocalDate.now()
+                            val dlg = DatePickerDialog(
+                                ctx, { _, y, m, d -> onSchedule(x, LocalDate.of(y, m + 1, d).toString()) },
+                                now.year, now.monthValue - 1, now.dayOfMonth
+                            )
+                            dlg.datePicker.minDate = System.currentTimeMillis() - 1000
+                            dlg.show()
+                        }
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
                 }
@@ -862,9 +903,355 @@ fun ArchiveScreen(
     }
 }
 
-// ---------- редактор: все типы, приоритет, длительность, категория, быстрые действия ----------
+// ---------- прогресс цели ----------
+
+private fun goalLine(gp: GoalProgress): String {
+    val parts = mutableListOf("${(gp.fraction * 100).roundToInt()}%")
+    if (gp.tasksTotal > 0) parts.add("задачи ${gp.tasksDone}/${gp.tasksTotal}")
+    val hr = gp.habitRate
+    if (hr != null) parts.add("привычки ${(hr * 100).roundToInt()}%")
+    if (gp.tasksTotal == 0 && hr == null) parts.add("ничего не привязано")
+    return parts.joinToString(" · ")
+}
+
+// ---------- статистика привычки ----------
+
+@Composable
+private fun StatCell(label: String, value: String) {
+    Column {
+        Text(label, fontFamily = Mono, fontSize = 11.sp, color = Dim)
+        Text(value, fontFamily = Mono, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+fun StatsDialog(x: Item, onDismiss: () -> Unit) {
+    val st = remember(x) { x.stats() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(x.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    StatCell("серия", "${st.streak} дн")
+                    StatCell("рекорд", "${st.best} дн")
+                    StatCell("за 30 дней", if (st.scheduled30 == 0) "—" else "${(st.rate30 * 100).roundToInt()}%")
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("последние 4 недели", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                Spacer(Modifier.height(6.dp))
+                st.grid.chunked(7).forEach { week ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        week.forEach { v ->
+                            Box(
+                                Modifier.weight(1f).height(18.dp).then(
+                                    when (v) {
+                                        1 -> Modifier.background(Color.White)
+                                        0 -> Modifier.border(1.dp, Color.White)
+                                        else -> Modifier.border(1.dp, Line)
+                                    }
+                                )
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("выполнено всего: ${st.total}", fontSize = 12.sp, color = Dim)
+                Text("залито: сделано, рамка: пропущено, тусклая рамка: не по расписанию", fontSize = 11.sp, color = Dim)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
+    )
+}
+
+// ---------- расписание: день, неделя, все ----------
+
+enum class ScheduleMode(val label: String) { Day("день"), Week("неделя"), All("все") }
+
+private sealed class Slot {
+    class Entry(val item: Item) : Slot()
+    class Free(val gap: Gap) : Slot()
+}
+
+@Composable
+fun ScheduleScreen(
+    all: List<Item>, pad: PaddingValues,
+    mode: ScheduleMode, onMode: (ScheduleMode) -> Unit,
+    date: LocalDate, onDate: (LocalDate) -> Unit,
+    filter: ItemType?, onFilter: (ItemType?) -> Unit,
+    onEdit: (Item) -> Unit,
+    onChangeTime: (Item, String?) -> Unit,
+    onMoveDay: (Item, String) -> Unit
+) {
+    Column(Modifier.padding(pad)) {
+        Column(Modifier.padding(horizontal = 20.dp)) {
+            Text("Расписание", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                ScheduleMode.values().forEach { m -> Chip(m.label, mode == m, 12.sp) { onMode(m) } }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        when (mode) {
+            ScheduleMode.Day -> DayView(all, date, onDate, onEdit, onChangeTime, onMoveDay)
+            ScheduleMode.Week -> WeekView(all, date, onDate) { d -> onDate(d); onMode(ScheduleMode.Day) }
+            ScheduleMode.All -> BaseScreen(all, PaddingValues(0.dp), filter, onFilter, onEdit)
+        }
+    }
+}
+
+@Composable
+fun DayView(
+    all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit,
+    onEdit: (Item) -> Unit,
+    onChangeTime: (Item, String?) -> Unit,
+    onMoveDay: (Item, String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val today = LocalDate.now()
+    val day = itemsOnDay(all, date, today)
+    val conf = conflicts(day)
+    val gaps = freeGaps(day)
+    var expanded by remember { mutableStateOf<String?>(null) }
+    val fmt = remember { DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru")) }
+
+    val timed = day.filter { it.startMin() != null }
+    val untimed = day.filter { it.startMin() == null }
+    val entries = mutableListOf<Pair<Int, Slot>>()
+    timed.forEach { entries.add((it.startMin() ?: 0) to Slot.Entry(it)) }
+    gaps.forEach { entries.add(it.from to Slot.Free(it)) }
+    entries.sortBy { it.first }
+
+    fun conflictWith(x: Item): List<Item> =
+        conf.filter { it.a.id == x.id || it.b.id == x.id }.map { if (it.a.id == x.id) it.b else it.a }
+
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SmallButton("‹") { onDate(date.minusDays(1)) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    date.format(fmt), fontFamily = Mono, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable {
+                        DatePickerDialog(
+                            ctx, { _, y, m, d -> onDate(LocalDate.of(y, m + 1, d)) },
+                            date.year, date.monthValue - 1, date.dayOfMonth
+                        ).show()
+                    }
+                )
+                if (date != today) {
+                    Spacer(Modifier.height(4.dp))
+                    SmallButton("сегодня") { onDate(today) }
+                }
+            }
+            SmallButton("›") { onDate(date.plusDays(1)) }
+        }
+        val freeMin = gaps.sumOf { it.to - it.from }
+        Text(
+            "${day.size} записей · пересечений: ${conf.size} · свободно ${hm(freeMin.toLong())}",
+            fontFamily = Mono, fontSize = 11.sp, color = Dim,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+        )
+        HorizontalDivider(color = Line, thickness = 0.5.dp)
+
+        LazyColumn {
+            items(entries) { (_, slot) ->
+                when (slot) {
+                    is Slot.Entry -> DayRow(
+                        slot.item, conflictWith(slot.item), expanded == slot.item.id,
+                        onToggle = { expanded = if (expanded == slot.item.id) null else slot.item.id },
+                        onEdit = { onEdit(slot.item) },
+                        onChangeTime = { t -> onChangeTime(slot.item, t) },
+                        onMoveDay = { d -> onMoveDay(slot.item, d) }
+                    )
+                    is Slot.Free -> Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(minToHhmm(slot.gap.from), fontFamily = Mono, fontSize = 13.sp, color = Line, modifier = Modifier.width(64.dp))
+                        Text(
+                            "свободно до ${minToHhmm(slot.gap.to)} · ${hm((slot.gap.to - slot.gap.from).toLong())}",
+                            fontFamily = Mono, fontSize = 12.sp, color = Dim
+                        )
+                    }
+                }
+            }
+            if (untimed.isNotEmpty()) {
+                item {
+                    Text(
+                        "без времени", fontFamily = Mono, fontSize = 11.sp, color = Dim,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+                items(untimed, key = { it.id }) { x ->
+                    DayRow(
+                        x, emptyList(), expanded == x.id,
+                        onToggle = { expanded = if (expanded == x.id) null else x.id },
+                        onEdit = { onEdit(x) },
+                        onChangeTime = { t -> onChangeTime(x, t) },
+                        onMoveDay = { d -> onMoveDay(x, d) }
+                    )
+                }
+            }
+            item {
+                if (day.isEmpty()) Text("На этот день ничего нет.", color = Dim, modifier = Modifier.padding(20.dp))
+                Spacer(Modifier.height(90.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayRow(
+    x: Item,
+    conflictWith: List<Item>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    onChangeTime: (String?) -> Unit,
+    onMoveDay: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val start = x.startMin()
+    val done = x.status == ItemStatus.DONE || x.isDone()
+    val oneOff = x.type == ItemType.TASK || (x.type == ItemType.EVENT && x.repeatDays.isEmpty())
+
+    Column(Modifier.clickable(onClick = onToggle)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Column(Modifier.width(64.dp)) {
+                Text(x.time ?: "—", fontFamily = Mono, fontSize = 15.sp, color = if (done) Dim else Color.White)
+                val end = x.endMin()
+                if (x.durationMin != null && end != null) {
+                    Text(minToHhmm(end), fontFamily = Mono, fontSize = 12.sp, color = Dim)
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(x.title, fontSize = 17.sp, color = if (done) Dim else Color.White)
+                val m = x.meta(true)
+                if (m.isNotEmpty()) Text(m, fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                if (conflictWith.isNotEmpty()) {
+                    Text(
+                        "пересекается: " + conflictWith.joinToString(", ") { it.title },
+                        fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+        if (expanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 84.dp, end = 20.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (start != null) {
+                        SmallButton("−15") { onChangeTime(minToHhmm(start - 15)) }
+                        SmallButton("+15") { onChangeTime(minToHhmm(start + 15)) }
+                    }
+                    SmallButton("время") {
+                        val cur = x.time ?: "08:00"
+                        TimePickerDialog(
+                            ctx, { _, h, m -> onChangeTime(String.format("%02d:%02d", h, m)) },
+                            cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
+                        ).show()
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (oneOff) {
+                        SmallButton("день") {
+                            val cur = x.date?.let { LocalDate.parse(it) } ?: LocalDate.now()
+                            DatePickerDialog(
+                                ctx, { _, y, m, d -> onMoveDay(LocalDate.of(y, m + 1, d).toString()) },
+                                cur.year, cur.monthValue - 1, cur.dayOfMonth
+                            ).show()
+                        }
+                    }
+                    SmallButton("изменить") { onEdit() }
+                }
+            }
+        }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
+    }
+}
+
+@Composable
+fun WeekView(all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit, onOpenDay: (LocalDate) -> Unit) {
+    val today = LocalDate.now()
+    val start = weekStart(date)
+    val fmt = remember { DateTimeFormatter.ofPattern("EEE dd.MM", Locale("ru")) }
+    val rangeFmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
+
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SmallButton("‹") { onDate(date.minusDays(7)) }
+            Text(
+                "${start.format(rangeFmt)} – ${start.plusDays(6).format(rangeFmt)}",
+                fontFamily = Mono, fontSize = 15.sp, fontWeight = FontWeight.Medium
+            )
+            SmallButton("›") { onDate(date.plusDays(7)) }
+        }
+        HorizontalDivider(color = Line, thickness = 0.5.dp)
+        LazyColumn {
+            items(7) { i ->
+                val d = start.plusDays(i.toLong())
+                val day = itemsOnDay(all, d, today)
+                    .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
+                val conf = conflicts(day).size
+                val load = day.sumOf { it.durationMin ?: 0 }
+                val info = listOfNotNull(
+                    if (day.isNotEmpty()) "${day.size} зап." else null,
+                    if (load > 0) hm(load.toLong()) else null,
+                    if (conf > 0) "пересечений: $conf" else null
+                ).joinToString(" · ")
+
+                Column(Modifier.clickable { onOpenDay(d) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            Modifier.then(if (d == today) Modifier.background(Color.White) else Modifier)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                d.format(fmt), fontFamily = Mono, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                color = if (d == today) Color.Black else Color.White
+                            )
+                        }
+                        Text(info, fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (day.isEmpty()) Text("пусто", fontSize = 13.sp, color = Dim)
+                    day.take(5).forEach { x ->
+                        Row(Modifier.padding(vertical = 1.dp)) {
+                            Text(x.time ?: "—", fontFamily = Mono, fontSize = 13.sp, color = Dim, modifier = Modifier.width(56.dp))
+                            Text(
+                                x.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (x.status == ItemStatus.DONE || x.isDone(d)) Dim else Color.White
+                            )
+                        }
+                    }
+                    if (day.size > 5) Text("ещё ${day.size - 5}", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
+            }
+            item { Spacer(Modifier.height(90.dp)) }
+        }
+    }
+}
+
+// ---------- редактор: все типы, периодичность, приоритет, длительность, категория, быстрые действия ----------
 
 enum class QuickAction { TOMORROW, POSTPONE, RESTORE, ARCHIVE }
+
+private enum class RepeatMode { DAILY, DAYS, INTERVAL }
 
 @Composable
 private fun CatChip(label: String, onClick: () -> Unit) {
@@ -877,12 +1264,14 @@ private fun CatChip(label: String, onClick: () -> Unit) {
 fun ItemDialog(
     initial: Item?,
     defaultType: ItemType,
+    defaultDate: String?,
     goals: List<Item>,
     categories: List<String>,
     onDismiss: () -> Unit,
     onSave: (Item) -> Unit,
     onDelete: (Item) -> Unit,
-    onQuick: (QuickAction, Item) -> Unit
+    onQuick: (QuickAction, Item) -> Unit,
+    onStats: (Item) -> Unit
 ) {
     val ctx = LocalContext.current
     var type by remember { mutableStateOf(initial?.type ?: defaultType) }
@@ -892,13 +1281,24 @@ fun ItemDialog(
     var priority by remember { mutableStateOf(initial?.priority ?: 0) }
     var duration by remember { mutableStateOf(initial?.durationMin) }
     var time by remember { mutableStateOf(initial?.time) }
-    var date by remember { mutableStateOf(initial?.date) }
+    var date by remember { mutableStateOf(if (initial == null) defaultDate else initial.date) }
     var days by remember { mutableStateOf(initial?.repeatDays ?: emptySet()) }
     var goalId by remember { mutableStateOf(initial?.goalId) }
     var goalMenu by remember { mutableStateOf(false) }
+    var repeatMode by remember {
+        mutableStateOf(
+            when {
+                initial?.intervalDays != null -> RepeatMode.INTERVAL
+                initial != null && initial.type == ItemType.HABIT && initial.repeatDays.isNotEmpty() -> RepeatMode.DAYS
+                else -> RepeatMode.DAILY
+            }
+        )
+    }
+    var interval by remember { mutableStateOf(initial?.intervalDays ?: 2) }
 
     // событие должно быть привязано к дате или к дням недели, иначе оно нигде не появится
     val canSave = title.isNotBlank() && (type != ItemType.EVENT || date != null || days.isNotEmpty())
+    val showDate = type != ItemType.HABIT || repeatMode == RepeatMode.INTERVAL
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -968,10 +1368,11 @@ fun ItemDialog(
                     }
                 }
 
-                if (type != ItemType.HABIT) {
+                if (showDate) {
                     Spacer(Modifier.height(16.dp))
                     Text(
                         when (type) {
+                            ItemType.HABIT -> "начало отсчёта (по умолчанию сегодня)"
                             ItemType.TASK -> "срок (без срока задача попадёт в Inbox)"
                             ItemType.GOAL -> "срок (необязательно)"
                             else -> "дата"
@@ -994,7 +1395,45 @@ fun ItemDialog(
                     }
                 }
 
-                if (type == ItemType.HABIT || type == ItemType.EVENT) {
+                if (type == ItemType.HABIT) {
+                    Spacer(Modifier.height(16.dp))
+                    Text("периодичность", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Chip("каждый день", repeatMode == RepeatMode.DAILY, 10.sp) { repeatMode = RepeatMode.DAILY }
+                        Chip("по дням", repeatMode == RepeatMode.DAYS, 10.sp) { repeatMode = RepeatMode.DAYS }
+                        Chip("каждые N дн", repeatMode == RepeatMode.INTERVAL, 10.sp) { repeatMode = RepeatMode.INTERVAL }
+                    }
+                    if (repeatMode == RepeatMode.DAYS) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            DAY_LABELS.forEachIndexed { i, label ->
+                                val d = i + 1
+                                Chip(label, d in days, 12.sp) { days = if (d in days) days - d else days + d }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            if (days.isEmpty()) "выбери дни, иначе привычка будет каждый день" else "только по выбранным дням",
+                            fontSize = 12.sp, color = Dim
+                        )
+                    }
+                    if (repeatMode == RepeatMode.INTERVAL) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(2, 3, 4, 5, 7, 10, 14).forEach { n ->
+                                Chip("$n", interval == n, 12.sp) { interval = n }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "раз в $interval дн, начиная с " + (date?.let { dateShort(it) } ?: "сегодня"),
+                            fontSize = 12.sp, color = Dim
+                        )
+                    }
+                }
+
+                if (type == ItemType.EVENT) {
                     Spacer(Modifier.height(16.dp))
                     Text("повтор по дням", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                     Spacer(Modifier.height(6.dp))
@@ -1006,11 +1445,7 @@ fun ItemDialog(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (type == ItemType.HABIT) {
-                            if (days.isEmpty() || days.size == 7) "каждый день" else "только по выбранным дням"
-                        } else {
-                            if (days.isEmpty()) "разовое: в указанную дату" else "повторяется по выбранным дням"
-                        },
+                        if (days.isEmpty()) "разовое: в указанную дату" else "повторяется по выбранным дням",
                         fontSize = 12.sp, color = Dim
                     )
                 }
@@ -1046,6 +1481,9 @@ fun ItemDialog(
                                 Text(if (initial.type == ItemType.HABIT) "Пауза" else "Отложить")
                             }
                         }
+                        if (initial.type == ItemType.HABIT) {
+                            TextButton(onClick = { onStats(initial) }) { Text("Статистика") }
+                        }
                     }
                     Row {
                         if (initial.status == ItemStatus.ARCHIVED) {
@@ -1063,6 +1501,7 @@ fun ItemDialog(
                 enabled = canSave,
                 onClick = {
                     val base = initial ?: Item(id = UUID.randomUUID().toString(), title = "")
+                    val habitInterval = type == ItemType.HABIT && repeatMode == RepeatMode.INTERVAL
                     onSave(
                         base.copy(
                             type = type,
@@ -1072,12 +1511,16 @@ fun ItemDialog(
                             priority = priority,
                             durationMin = if (type == ItemType.GOAL) null else duration,
                             time = if (type == ItemType.GOAL) null else time,
-                            date = if (type == ItemType.HABIT) null else date,
+                            date = when {
+                                type == ItemType.HABIT -> if (habitInterval) (date ?: LocalDate.now().toString()) else null
+                                else -> date
+                            },
                             repeatDays = when (type) {
-                                ItemType.HABIT -> if (days.size == 7) emptySet() else days
+                                ItemType.HABIT -> if (repeatMode == RepeatMode.DAYS && days.size < 7) days else emptySet()
                                 ItemType.EVENT -> days
                                 else -> emptySet()
                             },
+                            intervalDays = if (habitInterval) interval else null,
                             goalId = if (type == ItemType.GOAL) null else goalId
                         )
                     )

@@ -2,7 +2,10 @@ package com.nikita.habits
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 /** Четыре сущности ежедневника. */
 enum class ItemType { EVENT, TASK, HABIT, GOAL }
@@ -31,6 +34,7 @@ data class Item(
     val priority: Int = 0,                  // 0 нет, 1 низкий, 2 средний, 3 высокий
     val category: String = "",
     val durationMin: Int? = null,
+    val intervalDays: Int? = null,         // привычка «каждые N дней», отсчёт от date (или от даты создания)
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
 ) {
@@ -38,7 +42,15 @@ data class Item(
     fun occursOn(d: LocalDate): Boolean {
         if (status == ItemStatus.ARCHIVED || status == ItemStatus.POSTPONED) return false
         return when (type) {
-            ItemType.HABIT -> repeatDays.isEmpty() || d.dayOfWeek.value in repeatDays
+            ItemType.HABIT -> {
+                val n = intervalDays
+                if (n != null) {
+                    val a = anchorDate()
+                    !d.isBefore(a) && ChronoUnit.DAYS.between(a, d) % n == 0L
+                } else {
+                    repeatDays.isEmpty() || d.dayOfWeek.value in repeatDays
+                }
+            }
             ItemType.GOAL -> false
             ItemType.EVENT -> if (repeatDays.isNotEmpty()) d.dayOfWeek.value in repeatDays else date == d.toString()
             ItemType.TASK -> date == d.toString()
@@ -59,6 +71,11 @@ data class Item(
     /** Inbox: задача без срока, которую ещё не разложили по времени. */
     val inInbox: Boolean
         get() = type == ItemType.TASK && date == null && status == ItemStatus.ACTIVE
+
+    /** Точка отсчёта для привычек с интервалом. */
+    fun anchorDate(): LocalDate =
+        date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            ?: Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).toLocalDate()
 
     fun isDone(d: LocalDate = LocalDate.now()) = d.toString() in doneDates
 
@@ -98,6 +115,7 @@ fun Item.toJson(withDone: Boolean = true): JSONObject = JSONObject().apply {
     put("priority", priority)
     put("category", category)
     put("duration", durationMin ?: JSONObject.NULL)
+    put("interval", intervalDays ?: JSONObject.NULL)
     put("created", createdAt)
     put("updated", updatedAt)
 }
@@ -122,6 +140,7 @@ fun itemFromJson(o: JSONObject): Item {
         priority = o.optInt("priority", 0),
         category = o.optString("category", ""),
         durationMin = if (o.isNull("duration")) null else o.getInt("duration"),
+        intervalDays = if (o.isNull("interval")) null else o.getInt("interval"),
         createdAt = created,
         updatedAt = o.optLong("updated", created),
     )
