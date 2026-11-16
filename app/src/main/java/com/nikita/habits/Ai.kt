@@ -1,0 +1,145 @@
+package com.nikita.habits
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Ошибка, текст которой можно показать пользователю. */
+class AiException(val userMessage: String) : Exception(userMessage)
+
+data class ToolCall(val id: String, val name: String, val args: String)
+data class AiResult(val text: String?, val toolCalls: List<ToolCall>)
+
+/** Всё, что касается нейросети, живёт здесь. Чтобы подключить другого провайдера, правится только этот файл. */
+interface AiProvider {
+    suspend fun chat(messages: List<JSONObject>, tools: JSONArray?): AiResult
+}
+
+/** Любой сервис с OpenAI-совместимым API: Groq, OpenRouter, Gemini (совместимый режим) и другие. */
+class OpenAiCompatProvider(baseUrl: String, private val model: String, private val key: String) : AiProvider {
+    private val base = baseUrl.trim().trimEnd('/')
+
+    override suspend fun chat(messages: List<JSONObject>, tools: JSONArray?): AiResult = withContext(Dispatchers.IO) {
+        if (key.isBlank()) throw AiException("Не указан API-ключ.")
+        if (base.isBlank() || model.isBlank()) throw AiException("Не указаны адрес API и модель.")
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray(messages))
+            .put("temperature", 0.3)
+        if (tools != null && tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
+        if (base.contains("groq")) body.put("reasoning_effort", "low")
+
+        val raw = try {
+            post("$base/chat/completions", body.toString())
+        } catch (e: IOException) {
+            throw AiException("Нет связи с сервером. Проверь интернет.")
+        }
+        try {
+            parse(raw)
+        } catch (e: Exception) {
+            throw AiException("Неожиданный ответ сервера.")
+        }
+    }
+
+    private fun post(url: String, json: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 15_000
+            c.readTimeout = 60_000
+            c.doOutput = true
+            c.setRequestProperty("Authorization", "Bearer $key")
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code in 200..299) return text
+            throw AiException(
+                when (code) {
+                    401, 403 -> "Ключ не подошёл. Проверь его в настройках."
+                    404 -> "Адрес или модель не найдены. Проверь настройки."
+                    429 -> "Достигнут лимит запросов. Подожди минуту и повтори."
+                    in 500..599 -> "Сервер сейчас недоступен. Попробуй позже."
+                    else -> "Ошибка $code: " + text.take(200)
+                }
+            )
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun parse(raw: String): AiResult {
+        val msg = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        val text = if (msg.isNull("content")) null else msg.getString("content")
+        val calls = mutableListOf<ToolCall>()
+        val arr = msg.optJSONArray("tool_calls")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val c = arr.getJSONObject(i)
+                val f = c.getJSONObject("function")
+                calls.add(ToolCall(c.optString("id", "call_$i"), f.getString("name"), f.optString("arguments", "{}")))
+            }
+        }
+        return AiResult(text, calls)
+    }
+}
+
+data class AiPreset(val id: String, val label: String, val baseUrl: String, val model: String, val keyId: String)
+
+object AiPresets {
+    val all = listOf(
+        AiPreset("groq120", "GPT-OSS 120B", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "groq"),
+        AiPreset("groq20", "GPT-OSS 20B", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "groq"),
+        AiPreset("custom", "Другой", "", "", "custom"),
+    )
+}
+
+/** Настройки ассистента. Хранятся только на этом телефоне. */
+class AiSettings(ctx: Context) {
+    private val p = ctx.getSharedPreferences("ai", Context.MODE_PRIVATE)
+
+    var presetId: String
+        get() = p.getString("preset", "groq120") ?: "groq120"
+        set(v) { p.edit().putString("preset", v).apply() }
+
+    val preset: AiPreset
+        get() = AiPresets.all.firstOrNull { it.id == presetId } ?: AiPresets.all[0]
+
+    var userName: String
+        get() = p.getString("name", "") ?: ""
+        set(v) { p.edit().putString("name", v).apply() }
+
+    var customBase: String
+        get() = p.getString("custom_base", "") ?: ""
+        set(v) { p.edit().putString("custom_base", v).apply() }
+
+    var customModel: String
+        get() = p.getString("custom_model", "") ?: ""
+        set(v) { p.edit().putString("custom_model", v).apply() }
+
+    fun key(): String = (p.getString("key_" + preset.keyId, "") ?: "").trim()
+
+    fun setKey(v: String) { p.edit().putString("key_" + preset.keyId, v).apply() }
+
+    fun provider(): AiProvider {
+        val pr = preset
+        return if (pr.id == "custom") OpenAiCompatProvider(customBase, customModel, key())
+        else OpenAiCompatProvider(pr.baseUrl, pr.model, key())
+    }
+
+    /** Проверка ключа и связи. */
+    suspend fun test(): String = try {
+        provider().chat(listOf(JSONObject().put("role", "user").put("content", "Ответь одним словом: ок")), null)
+        "Работает"
+    } catch (e: AiException) {
+        e.userMessage
+    } catch (e: Exception) {
+        "Ошибка: ${e.message}"
+    }
+}

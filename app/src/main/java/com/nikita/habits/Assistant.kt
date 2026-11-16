@@ -1,0 +1,470 @@
+package com.nikita.habits
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+import java.util.UUID
+
+enum class ChatRole { User, Assistant }
+
+data class ChatLine(
+    val role: ChatRole,
+    val text: String,
+    val actions: List<String> = emptyList(),
+    val undoCount: Int = 0
+)
+
+/** Действие, которое ждёт подтверждения пользователя в чате. */
+data class PendingAction(val itemId: String, val title: String)
+
+data class ToolOutcome(val text: String, val pending: PendingAction? = null)
+
+private val DAYS_RU = listOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+private val TIME_RE = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+
+/**
+ * Функции приложения, доступные нейросети. Работают только через ItemRepository,
+ * поэтому всё сохраняется в истории с пометкой source = "ai" и отменяется.
+ */
+class AssistantTools(private val ctx: Context, private val repo: ItemRepository) {
+
+    /** Что изменено за этот ход, для показа в чате. */
+    val actions = mutableListOf<String>()
+    var changes = 0
+        private set
+
+    fun execute(name: String, argsJson: String): ToolOutcome {
+        val a = try {
+            JSONObject(if (argsJson.isBlank()) "{}" else argsJson)
+        } catch (e: Exception) {
+            return err("некорректные аргументы")
+        }
+        return try {
+            when (name) {
+                "get_schedule" -> getSchedule(a)
+                "find_free_slots" -> freeSlots(a)
+                "search_items" -> searchItems(a)
+                "create_item" -> createItem(a)
+                "update_item" -> updateItem(a)
+                "set_done" -> setDone(a)
+                "archive_item" -> archive(a)
+                "delete_item" -> deleteItem(a)
+                else -> err("неизвестная функция $name")
+            }
+        } catch (e: Exception) {
+            err(e.message ?: "ошибка")
+        }
+    }
+
+    /** Выполняется только после «да» пользователя. */
+    fun performDelete(itemId: String): Boolean {
+        val x = repo.find(itemId) ?: return false
+        repo.all().filter { it.goalId == itemId }.forEach { repo.update(it.copy(goalId = null), "ai") }
+        repo.delete(itemId, "ai")
+        Reminders.cancel(ctx, x)
+        return true
+    }
+
+    // ---------- чтение ----------
+
+    private fun getSchedule(a: JSONObject): ToolOutcome {
+        val today = LocalDate.now()
+        val d = date(a, "date")?.let { LocalDate.parse(it) } ?: today
+        val day = itemsOnDay(repo.all(), d, today)
+            .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
+        val items = JSONArray()
+        day.forEach {
+            items.put(
+                JSONObject().put("id", it.id).put("type", it.type.name.lowercase()).put("title", it.title)
+                    .put("time", it.time ?: JSONObject.NULL)
+                    .put("duration_min", it.durationMin ?: JSONObject.NULL)
+                    .put("done", it.isDone(d))
+            )
+        }
+        return ok(
+            JSONObject().put("date", d.toString()).put("items", items)
+                .put("conflicts", JSONArray(conflicts(day).map { "${it.a.title} / ${it.b.title}" }))
+                .put("free", JSONArray(freeGaps(day).map { "${minToHhmm(it.from)}-${minToHhmm(it.to)}" }))
+        )
+    }
+
+    private fun freeSlots(a: JSONObject): ToolOutcome {
+        val today = LocalDate.now()
+        val d = date(a, "date")?.let { LocalDate.parse(it) } ?: today
+        val min = if (has(a, "min_minutes")) a.getInt("min_minutes") else 30
+        val gaps = freeGaps(itemsOnDay(repo.all(), d, today)).filter { it.to - it.from >= min }
+        return ok(
+            JSONObject().put("date", d.toString())
+                .put("free", JSONArray(gaps.map { "${minToHhmm(it.from)}-${minToHhmm(it.to)}" }))
+        )
+    }
+
+    private fun searchItems(a: JSONObject): ToolOutcome {
+        val type = if (has(a, "type")) parseType(a.getString("type")) else null
+        val found = search(repo.all(), SearchQuery(text = a.optString("query", ""), type = type, status = StatusFilter.All))
+            .take(15)
+        val arr = JSONArray()
+        found.forEach {
+            arr.put(
+                JSONObject().put("id", it.id).put("type", it.type.name.lowercase()).put("title", it.title)
+                    .put("date", it.date ?: JSONObject.NULL).put("time", it.time ?: JSONObject.NULL)
+                    .put("repeat_days", JSONArray(it.repeatDays.sorted()))
+                    .put("status", it.status.name.lowercase())
+            )
+        }
+        return ok(JSONObject().put("items", arr))
+    }
+
+    // ---------- изменение ----------
+
+    private fun createItem(a: JSONObject): ToolOutcome {
+        val type = parseType(a.optString("type"))
+        val title = a.optString("title").trim()
+        if (title.isEmpty()) return err("нужно название")
+        val days = intList(a, "repeat_days")
+        val date = date(a, "date")
+        val time = time(a, "time")
+        if (type == ItemType.EVENT && date == null && days.isEmpty()) return err("для события нужна дата или repeat_days")
+        val interval = if (type == ItemType.HABIT && has(a, "interval_days")) a.getInt("interval_days").takeIf { it >= 2 } else null
+        val duration = if (has(a, "duration_min")) a.getInt("duration_min").takeIf { it > 0 } else null
+
+        val x = Item(
+            id = UUID.randomUUID().toString(),
+            type = type,
+            title = title,
+            note = a.optString("note", "").trim(),
+            time = if (type == ItemType.GOAL) null else time,
+            date = if (type == ItemType.HABIT) (if (interval != null) (date ?: LocalDate.now().toString()) else null) else date,
+            repeatDays = when (type) {
+                ItemType.HABIT -> if (days.size == 7) emptySet() else days.toSet()
+                ItemType.EVENT -> days.toSet()
+                else -> emptySet()
+            },
+            intervalDays = interval,
+            durationMin = if (type == ItemType.GOAL) null else duration,
+            category = a.optString("category", "").trim(),
+            priority = if (type == ItemType.TASK) a.optInt("priority", 0).coerceIn(0, 3) else 0
+        )
+        val saved = repo.create(x, "ai")
+        Reminders.schedule(ctx, saved)
+        note("Добавлено: ${describe(saved)}")
+        return ok(JSONObject().put("ok", true).put("id", saved.id).put("conflicts_with", JSONArray(conflictTitles(saved))))
+    }
+
+    private fun updateItem(a: JSONObject): ToolOutcome {
+        val old = repo.find(a.optString("id")) ?: return err("нет записи с таким id")
+        var x = old
+        if (has(a, "type")) x = x.copy(type = parseType(a.getString("type")))
+        if (has(a, "title")) {
+            val t = a.getString("title").trim()
+            if (t.isNotEmpty()) x = x.copy(title = t)
+        }
+        if (has(a, "note")) x = x.copy(note = a.getString("note").trim())
+        if (has(a, "time")) x = x.copy(time = time(a, "time"))
+        if (has(a, "date")) x = x.copy(date = date(a, "date"))
+        if (has(a, "repeat_days")) x = x.copy(repeatDays = intList(a, "repeat_days").toSet())
+        if (has(a, "interval_days")) x = x.copy(intervalDays = a.getInt("interval_days").takeIf { it >= 2 })
+        if (has(a, "duration_min")) x = x.copy(durationMin = a.getInt("duration_min").takeIf { it > 0 })
+        if (has(a, "category")) x = x.copy(category = a.getString("category").trim())
+        if (has(a, "priority") && x.type == ItemType.TASK) x = x.copy(priority = a.getInt("priority").coerceIn(0, 3))
+        val saved = repo.update(x, "ai") ?: return err("не удалось сохранить")
+        Reminders.schedule(ctx, saved)
+        note("Изменено: ${describe(saved)}")
+        return ok(JSONObject().put("ok", true).put("conflicts_with", JSONArray(conflictTitles(saved))))
+    }
+
+    private fun setDone(a: JSONObject): ToolOutcome {
+        val id = a.optString("id")
+        val x = repo.find(id) ?: return err("нет записи с таким id")
+        val done = a.optBoolean("done", true)
+        val d = date(a, "date")?.let { LocalDate.parse(it) } ?: LocalDate.now()
+        repo.setDone(id, d, done, "ai")
+        note((if (done) "Отмечено: " else "Отметка снята: ") + "«${x.title}»")
+        return ok(JSONObject().put("ok", true))
+    }
+
+    private fun archive(a: JSONObject): ToolOutcome {
+        val id = a.optString("id")
+        val x = repo.find(id) ?: return err("нет записи с таким id")
+        repo.archive(id, "ai")
+        repo.find(id)?.let { Reminders.schedule(ctx, it) }
+        note("В архиве: «${x.title}»")
+        return ok(JSONObject().put("ok", true))
+    }
+
+    private fun deleteItem(a: JSONObject): ToolOutcome {
+        val x = repo.find(a.optString("id")) ?: return err("нет записи с таким id")
+        return ToolOutcome(
+            """{"status":"ожидает подтверждения пользователя, ничего не удалено"}""",
+            PendingAction(x.id, x.title)
+        )
+    }
+
+    // ---------- помощники ----------
+
+    private fun note(s: String) { actions.add(s); changes++ }
+
+    private fun err(m: String) = ToolOutcome("""{"error":${JSONObject.quote(m)}}""")
+    private fun ok(o: JSONObject) = ToolOutcome(o.toString())
+    private fun has(a: JSONObject, k: String) = a.has(k) && !a.isNull(k)
+
+    private fun intList(a: JSONObject, k: String): List<Int> {
+        val arr = a.optJSONArray(k) ?: return emptyList()
+        return (0 until arr.length()).map { arr.getInt(it) }.filter { it in 1..7 }.distinct()
+    }
+
+    private fun date(a: JSONObject, k: String): String? {
+        if (!has(a, k)) return null
+        val s = a.getString(k).trim()
+        if (s.isEmpty()) return null
+        return runCatching { LocalDate.parse(s).toString() }
+            .getOrElse { throw IllegalArgumentException("дата '$s' должна быть в формате YYYY-MM-DD") }
+    }
+
+    private fun time(a: JSONObject, k: String): String? {
+        if (!has(a, k)) return null
+        val s = a.getString(k).trim()
+        if (s.isEmpty()) return null
+        if (!TIME_RE.matches(s)) throw IllegalArgumentException("время '$s' должно быть в формате HH:mm")
+        return s
+    }
+
+    private fun parseType(s: String): ItemType = when (s.lowercase()) {
+        "event" -> ItemType.EVENT
+        "task" -> ItemType.TASK
+        "habit" -> ItemType.HABIT
+        "goal" -> ItemType.GOAL
+        else -> throw IllegalArgumentException("тип должен быть event, task, habit или goal")
+    }
+
+    private fun describe(x: Item): String {
+        val kind = when (x.type) {
+            ItemType.EVENT -> "событие"
+            ItemType.TASK -> "задача"
+            ItemType.HABIT -> "привычка"
+            ItemType.GOAL -> "цель"
+        }
+        val d = x.date
+        val whenText = when {
+            x.repeatDays.isNotEmpty() -> x.repeatDays.sorted().joinToString(" ") { DAYS_RU[it - 1] }
+            x.intervalDays != null -> "каждые ${x.intervalDays} дн"
+            d != null -> LocalDate.parse(d).format(DateTimeFormatter.ofPattern("dd.MM"))
+            x.type == ItemType.HABIT -> "каждый день"
+            else -> ""
+        }
+        return listOf("«${x.title}»", kind, whenText, x.time ?: "").filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+
+    /** Названия записей, с которыми пересекается новая (на ближайшую дату её появления). */
+    private fun conflictTitles(x: Item): List<String> {
+        if (x.time == null) return emptyList()
+        val today = LocalDate.now()
+        val day = (0..14).map { today.plusDays(it.toLong()) }.firstOrNull { x.occursOn(it) } ?: return emptyList()
+        val items = itemsOnDay(repo.all(), day, today)
+        return conflicts(items).filter { it.a.id == x.id || it.b.id == x.id }
+            .map { if (it.a.id == x.id) it.b.title else it.a.title }
+    }
+
+    companion object {
+        private fun fn(name: String, desc: String, props: JSONObject, required: List<String> = emptyList()): JSONObject =
+            JSONObject().put("type", "function").put(
+                "function",
+                JSONObject().put("name", name).put("description", desc).put(
+                    "parameters",
+                    JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(required))
+                )
+            )
+
+        private fun itemProps(): JSONObject = JSONObject(
+            """{
+              "type":{"type":"string","enum":["event","task","habit","goal"]},
+              "title":{"type":"string"},
+              "note":{"type":"string"},
+              "date":{"type":"string","description":"YYYY-MM-DD. Дата разового события или срок задачи"},
+              "time":{"type":"string","description":"HH:mm, 24 часа"},
+              "duration_min":{"type":"integer","description":"длительность в минутах"},
+              "repeat_days":{"type":"array","items":{"type":"integer"},"description":"дни недели 1=пн..7=вс: постоянное событие или привычка по дням"},
+              "interval_days":{"type":"integer","description":"привычка раз в N дней"},
+              "category":{"type":"string"},
+              "priority":{"type":"integer","description":"0..3, только для задач"}
+            }"""
+        )
+
+        private fun idProps(): JSONObject = JSONObject("""{"id":{"type":"string"}}""")
+
+        val specs: JSONArray by lazy {
+            val dateProps = JSONObject("""{"date":{"type":"string","description":"YYYY-MM-DD, по умолчанию сегодня"}}""")
+            val slotProps = JSONObject(
+                """{"date":{"type":"string","description":"YYYY-MM-DD"},"min_minutes":{"type":"integer"}}"""
+            )
+            val searchProps = JSONObject(
+                """{"query":{"type":"string"},"type":{"type":"string","enum":["event","task","habit","goal"]}}"""
+            )
+            val updateProps = itemProps().put("id", JSONObject("""{"type":"string"}"""))
+            val doneProps = JSONObject(
+                """{"id":{"type":"string"},"done":{"type":"boolean"},"date":{"type":"string","description":"по умолчанию сегодня"}}"""
+            )
+            JSONArray(
+                listOf(
+                    fn("get_schedule", "Расписание дня: записи, пересечения по времени и свободные окна.", dateProps),
+                    fn("find_free_slots", "Свободные окна дня не короче min_minutes.", slotProps),
+                    fn("search_items", "Поиск записей по тексту и типу. Возвращает id.", searchProps),
+                    fn("create_item", "Создать запись.", itemProps(), listOf("type", "title")),
+                    fn("update_item", "Изменить запись по id. Перенос это изменение date и time. Пустая строка сбрасывает поле.", updateProps, listOf("id")),
+                    fn("set_done", "Отметить запись выполненной или снять отметку.", doneProps, listOf("id", "done")),
+                    fn("archive_item", "Отправить запись в архив.", idProps(), listOf("id")),
+                    fn("delete_item", "Удалить запись. Пользователь подтвердит удаление сам, в чате.", idProps(), listOf("id")),
+                )
+            )
+        }
+    }
+}
+
+/** Диалог с нейросетью: цикл «запрос, вызовы функций, ответ», подтверждения, отмена. */
+class AssistantController(
+    private val ctx: Context,
+    private val repo: ItemRepository,
+    private val scope: CoroutineScope,
+    private val onDataChanged: () -> Unit,
+    private val onUndo: (Int) -> Unit
+) {
+    val messages = mutableStateListOf<ChatLine>()
+    var busy by mutableStateOf(false)
+        private set
+    var pending by mutableStateOf<PendingAction?>(null)
+        private set
+
+    private val history = mutableListOf<JSONObject>()   // без системного сообщения
+
+    fun send(text: String) {
+        if (busy || text.isBlank()) return
+        pending = null
+        messages.add(ChatLine(ChatRole.User, text))
+        val settings = AiSettings(ctx)
+        if (settings.key().isBlank()) {
+            messages.add(ChatLine(ChatRole.Assistant, "Нужен API-ключ. Открой «Настройки», раздел «ассистент», и вставь ключ."))
+            return
+        }
+        history.add(JSONObject().put("role", "user").put("content", text))
+        busy = true
+        scope.launch {
+            try {
+                loop(settings)
+            } catch (e: AiException) {
+                messages.add(ChatLine(ChatRole.Assistant, e.userMessage))
+            } catch (e: Exception) {
+                messages.add(ChatLine(ChatRole.Assistant, "Что-то пошло не так: ${e.message}"))
+            } finally {
+                busy = false
+                trimHistory()
+                onDataChanged()
+            }
+        }
+    }
+
+    private suspend fun loop(settings: AiSettings) {
+        val provider = settings.provider()
+        val tools = AssistantTools(ctx, repo)
+        var step = 0
+        while (step++ < MAX_STEPS) {
+            val r = provider.chat(listOf(systemMessage()) + history, AssistantTools.specs)
+            val am = JSONObject().put("role", "assistant").put("content", r.text ?: "")
+            if (r.toolCalls.isNotEmpty()) {
+                am.put(
+                    "tool_calls",
+                    JSONArray(r.toolCalls.map {
+                        JSONObject().put("id", it.id).put("type", "function")
+                            .put("function", JSONObject().put("name", it.name).put("arguments", it.args))
+                    })
+                )
+            }
+            history.add(am)
+
+            if (r.toolCalls.isEmpty()) {
+                val text = (r.text ?: "").trim().ifBlank { if (tools.actions.isEmpty()) "Готово." else "Сделано." }
+                messages.add(ChatLine(ChatRole.Assistant, text, tools.actions.toList(), tools.changes))
+                return
+            }
+            for (c in r.toolCalls) {
+                val out = tools.execute(c.name, c.args)
+                history.add(JSONObject().put("role", "tool").put("tool_call_id", c.id).put("content", out.text))
+                if (out.pending != null) pending = out.pending
+            }
+        }
+        messages.add(ChatLine(ChatRole.Assistant, "Не получилось закончить. Попробуй сформулировать иначе.", tools.actions.toList(), tools.changes))
+    }
+
+    /** Ответ пользователя на вопрос о подтверждении. */
+    fun resolve(yes: Boolean) {
+        val p = pending ?: return
+        pending = null
+        if (yes) {
+            val done = AssistantTools(ctx, repo).performDelete(p.itemId)
+            messages.add(
+                if (done) ChatLine(ChatRole.Assistant, "Удалено: «${p.title}».", emptyList(), 1)
+                else ChatLine(ChatRole.Assistant, "Запись уже не найдена.")
+            )
+            history.add(JSONObject().put("role", "user").put("content", "Подтверждаю: «${p.title}» удалено."))
+        } else {
+            messages.add(ChatLine(ChatRole.Assistant, "Хорошо, не удаляю."))
+            history.add(JSONObject().put("role", "user").put("content", "Отказываюсь: «${p.title}» не удалять."))
+        }
+        onDataChanged()
+    }
+
+    /** Откат действий конкретного ответа. */
+    fun undoLine(index: Int) {
+        val line = messages.getOrNull(index) ?: return
+        if (line.undoCount <= 0) return
+        onUndo(line.undoCount)
+        messages[index] = line.copy(undoCount = 0, actions = line.actions + "отменено")
+        history.add(JSONObject().put("role", "user").put("content", "Я отменил последние действия."))
+    }
+
+    /** Держим историю короткой; отрезаем только по границе хода, чтобы не разорвать пару «вызов функции, результат». */
+    private fun trimHistory() {
+        while (history.size > 24) {
+            history.removeAt(0)
+            while (history.isNotEmpty() && history[0].optString("role") != "user") history.removeAt(0)
+        }
+    }
+
+    private fun systemMessage(): JSONObject {
+        val now = LocalDateTime.now()
+        val today = now.toLocalDate()
+        val weekday = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale("ru"))
+        val todayList = itemsOnDay(repo.all(), today, today)
+            .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
+            .take(15)
+            .joinToString("\n") { "${it.id}|${it.time ?: "-"}|${it.title}|${if (it.isDone(today)) "сделано" else "нет"}" }
+            .ifBlank { "пусто" }
+        val text = """Ты ассистент ежедневника Habits. Отвечай по-русски, коротко и по делу.
+Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPattern("HH:mm"))}.
+Сущности: событие (event: разовое по дате или постоянное по дням недели), задача (task: срок; без срока попадает в Inbox), привычка (habit: каждый день, по дням недели или раз в N дней), цель (goal).
+Правила:
+- Относительные даты («завтра», «в пятницу», «через неделю») считай от текущей даты. В вызовы передавай даты как YYYY-MM-DD, время как HH:mm в 24-часовом формате.
+- Перед добавлением события со временем проверь день через get_schedule или find_free_slots. Если есть пересечение, сделай то, что просили, и коротко предупреди о нём.
+- Если не хватает важной детали (какой день, во сколько), задай один короткий вопрос.
+- Не выдумывай id. Сначала найди запись через search_items или get_schedule.
+- Удаление выполняй только через delete_item: пользователь подтвердит его сам. Другие записи без просьбы не меняй.
+- После действий коротко скажи, что сделано.
+Сегодняшний день (id|время|название|выполнено):
+$todayList"""
+        return JSONObject().put("role", "system").put("content", text)
+    }
+
+    companion object {
+        private const val MAX_STEPS = 6
+    }
+}

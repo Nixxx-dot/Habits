@@ -20,6 +20,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
@@ -223,6 +228,14 @@ fun App(repo: ItemRepository) {
         }
     }
 
+    val assistant = remember {
+        AssistantController(
+            ctx, repo, scope,
+            onDataChanged = { refresh() },
+            onUndo = { n -> repeat(n) { undoLast() } }
+        )
+    }
+
     ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = {
@@ -285,7 +298,7 @@ fun App(repo: ItemRepository) {
         ) { pad ->
             when (screen) {
                 Screen.Today -> TodayScreen(
-                    items, tick, ctx, pad,
+                    items, tick, ctx, pad, assistant,
                     onToggle = { x -> repo.setDone(x.id, LocalDate.now(), !x.isDone()); refresh() },
                     onEdit = { editing = it; showEditor = true }
                 )
@@ -427,7 +440,7 @@ fun WeekDots(days: List<Boolean>) {
 
 @Composable
 fun TodayScreen(
-    items: List<Item>, tick: Int, ctx: Context, pad: PaddingValues,
+    items: List<Item>, tick: Int, ctx: Context, pad: PaddingValues, assistant: AssistantController,
     onToggle: (Item) -> Unit, onEdit: (Item) -> Unit
 ) {
     val today = LocalDate.now()
@@ -439,17 +452,19 @@ fun TodayScreen(
     val date = remember { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
     val screenMin = remember(tick) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
     val streak = dayStreak(items)
+    val name = remember(tick) { AiSettings(ctx).userName }
 
     LazyColumn(Modifier.padding(pad)) {
         item {
+            AssistantHero(
+                assistant, name, date,
+                remaining = todays.size - done,
+                modifier = Modifier.fillParentMaxHeight(0.86f)
+            )
+        }
+        item {
             Column(Modifier.padding(horizontal = 20.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("$done/${todays.size}", fontSize = 64.sp, fontWeight = FontWeight.Medium, letterSpacing = (-3).sp)
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(date, fontFamily = Mono, fontSize = 13.sp, color = Dim)
-                        Text("осталось ${todays.size - done}", fontFamily = Mono, fontSize = 13.sp, color = Dim)
-                    }
-                }
+                
                 Spacer(Modifier.height(16.dp))
                 Segments(todays.size, done)
                 Spacer(Modifier.height(18.dp))
@@ -631,6 +646,8 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
+        AssistantSettingsSection(ctx)
+        Spacer(Modifier.height(24.dp))
         Text("данные", fontFamily = Mono, fontSize = 11.sp, color = Dim)
         PermRow("Сохранить резервную копию") { exportLauncher.launch("jarvis-backup-${LocalDate.now()}.json") }
         PermRow("Восстановить из копии") { importLauncher.launch(arrayOf("*/*")) }
@@ -1604,6 +1621,188 @@ fun AnalyticsScreen(all: List<Item>, pad: PaddingValues) {
             }
         }
         item { Spacer(Modifier.height(40.dp)) }
+    }
+}
+
+// ---------- ассистент на главном экране ----------
+
+@Composable
+private fun ChatBubble(m: ChatLine, onUndo: () -> Unit) {
+    if (m.role == ChatRole.User) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
+            Box(Modifier.widthIn(max = 280.dp).border(1.dp, Color.White).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text(m.text, fontSize = 15.sp)
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            Text(m.text, fontSize = 16.sp)
+            m.actions.forEach { Text("· $it", fontFamily = Mono, fontSize = 12.sp, color = Dim) }
+            if (m.undoCount > 0) {
+                Spacer(Modifier.height(6.dp))
+                SmallButton("отменить") { onUndo() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmCard(p: PendingAction, onYes: () -> Unit, onNo: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).border(1.dp, Color.White).padding(14.dp)) {
+        Text("Удалить «${p.title}»?", fontSize = 16.sp)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.background(Color.White).clickable(onClick = onYes).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text("Да, удалить", fontFamily = Mono, fontSize = 12.sp, color = Color.Black)
+            }
+            SmallButton("Нет") { onNo() }
+        }
+    }
+}
+
+@Composable
+fun AssistantHero(a: AssistantController, name: String, date: String, remaining: Int, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    var input by remember { mutableStateOf("") }
+    val scroll = rememberScrollState()
+    val hour = remember { LocalTime.now().hour }
+    val greeting = when (hour) {
+        in 5..11 -> "Доброе утро"
+        in 12..17 -> "Добрый день"
+        in 18..22 -> "Добрый вечер"
+        else -> "Доброй ночи"
+    }
+    LaunchedEffect(a.messages.size, a.busy, a.pending) { scroll.animateScrollTo(scroll.maxValue) }
+
+    fun submit() {
+        if (input.isNotBlank() && !a.busy) {
+            a.send(input.trim())
+            input = ""
+        }
+    }
+
+    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(12.dp))
+        Text(
+            greeting + if (name.isNotBlank()) ", $name" else "",
+            fontSize = 30.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp
+        )
+        if (a.messages.isEmpty()) {
+            Text("С чего начнём?", fontSize = 30.sp, color = Dim, letterSpacing = (-1).sp)
+        }
+        Spacer(Modifier.height(14.dp))
+
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
+            if (a.messages.isEmpty()) {
+                listOf(
+                    "Добавь на завтра в 15:00 математику на час",
+                    "Что у меня сегодня?",
+                    "Когда завтра свободно?"
+                ).forEach { hint ->
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp).border(1.dp, Line)
+                            .clickable { input = hint }.padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) { Text(hint, fontSize = 14.sp, color = Dim) }
+                }
+            }
+            a.messages.forEachIndexed { i, m -> ChatBubble(m) { a.undoLine(i) } }
+            if (a.busy) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                input, { input = it },
+                placeholder = { Text("Спроси или поручи") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submit() }),
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(56.dp).background(Color.White).clickable {
+                    if (input.isBlank()) {
+                        Toast.makeText(ctx, "Голосовой ввод будет в следующем обновлении", Toast.LENGTH_SHORT).show()
+                    } else submit()
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painterResource(if (input.isBlank()) R.drawable.ic_mic else R.drawable.ic_send),
+                    contentDescription = if (input.isBlank()) "Микрофон" else "Отправить",
+                    tint = Color.Black, modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("осталось $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            Text(date, fontFamily = Mono, fontSize = 12.sp, color = Dim)
+        }
+    }
+}
+
+// ---------- настройки ассистента ----------
+
+@Composable
+fun AssistantSettingsSection(ctx: Context) {
+    val settings = remember { AiSettings(ctx) }
+    val scope = rememberCoroutineScope()
+    var preset by remember { mutableStateOf(settings.presetId) }
+    var key by remember { mutableStateOf(settings.key()) }
+    var name by remember { mutableStateOf(settings.userName) }
+    var base by remember { mutableStateOf(settings.customBase) }
+    var model by remember { mutableStateOf(settings.customModel) }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    Text("ассистент", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        AiPresets.all.forEach { p ->
+            Chip(p.label, preset == p.id, 11.sp) {
+                preset = p.id
+                settings.presetId = p.id
+                key = settings.key()
+                status = null
+            }
+        }
+    }
+    if (preset == "custom") {
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            base, { base = it; settings.customBase = it },
+            label = { Text("Адрес API (OpenAI-совместимый)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            model, { model = it; settings.customModel = it },
+            label = { Text("Модель") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        key, { key = it; settings.setKey(it) },
+        label = { Text("API-ключ") }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        name, { name = it; settings.userName = it },
+        label = { Text("Как к тебе обращаться") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(10.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Button(
+            onClick = {
+                status = "проверяю…"
+                scope.launch { status = settings.test() }
+            },
+            shape = RectangleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+        ) { Text("Проверить связь") }
+        Spacer(Modifier.width(12.dp))
+        status?.let { Text(it, fontFamily = Mono, fontSize = 12.sp, color = Dim, modifier = Modifier.weight(1f)) }
     }
 }
 
