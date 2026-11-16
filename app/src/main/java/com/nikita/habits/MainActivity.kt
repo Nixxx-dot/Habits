@@ -15,6 +15,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -83,7 +90,15 @@ class MainActivity : ComponentActivity() {
 
         val repo = ItemRepository.get(this)
         Reminders.scheduleAll(this, repo.all())
-        setContent { Theme { App(repo) } }
+        setContent {
+            Theme {
+                var splash by rememberSaveable { mutableStateOf(true) }
+                Box(Modifier.fillMaxSize()) {
+                    App(repo)
+                    if (splash) SplashOverlay { splash = false }
+                }
+            }
+        }
     }
 }
 
@@ -213,7 +228,7 @@ fun App(repo: ItemRepository) {
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = Color.Black, drawerShape = RectangleShape) {
                 Text(
-                    "привычки", fontFamily = Mono, fontSize = 13.sp, color = Dim,
+                    "habits", fontFamily = Mono, fontSize = 13.sp, color = Dim,
                     modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 20.dp)
                 )
                 Screen.values().filter { it != Screen.Search }.forEach { s ->
@@ -308,7 +323,7 @@ fun App(repo: ItemRepository) {
                     onEdit = { editing = it; showEditor = true }
                 )
                 Screen.ScreenTime -> ScreenTimeScreen(ctx, tick, pad)
-                Screen.Analytics -> Placeholder(pad, "Аналитика", "Нейросеть разберёт твою статистику и подскажет, где ты проседаешь.")
+                Screen.Analytics -> AnalyticsScreen(items, pad)
                 Screen.Coach -> Placeholder(pad, "Коуч", "Чат с нейросетью. Там же можно будет добавлять задачи словами.")
                 Screen.Block -> Placeholder(pad, "Блокировка", "Ограничения для отвлекающих приложений.")
                 Screen.Search -> SearchScreen(items, pad, onEdit = { editing = it; showEditor = true })
@@ -387,12 +402,10 @@ fun App(repo: ItemRepository) {
 fun Segments(total: Int, filled: Int, height: Dp = 10.dp, gap: Dp = 4.dp, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
         repeat(total) { i ->
-            Box(
-                Modifier.weight(1f).height(height).then(
-                    if (i < filled) Modifier.background(Color.White)
-                    else Modifier.border(1.dp, Color.White)
-                )
+            val bg by animateColorAsState(
+                if (i < filled) Color.White else Color.Transparent, tween(300), label = "segment"
             )
+            Box(Modifier.weight(1f).height(height).background(bg).border(1.dp, Color.White))
         }
     }
 }
@@ -495,12 +508,11 @@ fun TodayScreen(
 @Composable
 fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
     val done = x.isDone()
+    val boxColor by animateColorAsState(if (done) Color.White else Color.Transparent, tween(200), label = "check")
     Column(Modifier.clickable(onClick = onEdit)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(24.dp).clickable(onClick = onToggle).then(
-                    if (done) Modifier.background(Color.White) else Modifier.border(1.5.dp, Color.White)
-                ),
+                Modifier.size(24.dp).clickable(onClick = onToggle).background(boxColor).border(1.5.dp, Color.White),
                 contentAlignment = Alignment.Center
             ) {
                 if (done) Icon(Icons.Default.Check, contentDescription = "Готово", tint = Color.Black, modifier = Modifier.size(18.dp))
@@ -549,6 +561,8 @@ fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
             Text("сегодня всего", fontFamily = Mono, fontSize = 11.sp, color = Dim)
             Text(hm(total), fontFamily = Mono, fontSize = 40.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
             Spacer(Modifier.height(20.dp))
+            ScreenTimeChart(ctx, tick)
+            Spacer(Modifier.height(16.dp))
             val max = (usage.firstOrNull()?.minutes ?: 1L).coerceAtLeast(1L)
             LazyColumn {
                 items(usage.take(10), key = { it.pkg }) { u ->
@@ -607,7 +621,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
             if (text == null) {
                 toast("Не удалось прочитать файл")
             } else if (repo.previewImport(text) == null) {
-                toast("Это не резервная копия Jarvis")
+                toast("Это не резервная копия Habits")
             } else {
                 pendingImport = text
             }
@@ -1436,6 +1450,160 @@ fun HistoryScreen(repo: ItemRepository, items: List<Item>, pad: PaddingValues, o
                 Spacer(Modifier.height(40.dp))
             }
         }
+    }
+}
+
+// ---------- заставка ----------
+
+@Composable
+fun SplashOverlay(onDone: () -> Unit) {
+    var step by remember { mutableIntStateOf(0) }
+    var visible by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        repeat(5) { delay(130); step++ }
+        delay(350)
+        visible = false
+        delay(350)
+        onDone()
+    }
+    AnimatedVisibility(visible = visible, exit = fadeOut(tween(300))) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.width(220.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeat(5) { i ->
+                        val bg by animateColorAsState(
+                            if (i < step) Color.White else Color.Transparent, tween(150), label = "splash"
+                        )
+                        Box(Modifier.weight(1f).height(18.dp).background(bg).border(1.dp, Color.White))
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Text("habits", fontFamily = Mono, fontSize = 14.sp, color = Dim)
+            }
+        }
+    }
+}
+
+// ---------- график экранного времени за неделю ----------
+
+@Composable
+private fun ScreenTimeChart(ctx: Context, tick: Int) {
+    val days = remember(tick) { ScreenTime.lastDays(ctx, 7) }
+    val maxMin = (days.maxOfOrNull { it.second } ?: 0L).coerceAtLeast(1L)
+    val avg = if (days.isEmpty()) 0L else days.sumOf { it.second } / days.size
+    Text("последние 7 дней · в среднем ${hm(avg)}", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth().height(70.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+        days.forEach { (_, m) ->
+            val h = if (m == 0L) 2.dp else (66f * m / maxMin).dp
+            Box(Modifier.weight(1f).height(h).background(if (m == 0L) Line else Color.White))
+        }
+    }
+    Spacer(Modifier.height(4.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        days.forEach { (d, _) ->
+            Text(
+                DAY_LABELS[d.dayOfWeek.value - 1], fontFamily = Mono, fontSize = 10.sp, color = Dim,
+                textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+// ---------- аналитика ----------
+
+@Composable
+private fun ActivityBars(days: List<DayPoint>, period: Int) {
+    val step = if (period > 30) 7 else 1
+    val values = days.chunked(step).map { c -> c.sumOf { it.done } }
+    val labels = if (period == 7) days.map { DAY_LABELS[it.date.dayOfWeek.value - 1] } else emptyList()
+    val max = (values.maxOrNull() ?: 0).coerceAtLeast(1)
+    Row(
+        Modifier.fillMaxWidth().height(96.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (values.size > 14) 2.dp else 6.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        values.forEach { v ->
+            val h = if (v == 0) 2.dp else (92f * v / max).dp
+            Box(Modifier.weight(1f).height(h).background(if (v == 0) Line else Color.White))
+        }
+    }
+    if (labels.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            labels.forEach { l ->
+                Text(
+                    l, fontFamily = Mono, fontSize = 10.sp, color = Dim,
+                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AnalyticsScreen(all: List<Item>, pad: PaddingValues) {
+    var period by remember { mutableStateOf(7) }
+    val data = remember(all, period) { analytics(all, period) }
+    val pct = if (data.scheduledTotal == 0) 0 else (data.doneTotal * 100f / data.scheduledTotal).roundToInt()
+    val fmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
+
+    LazyColumn(Modifier.padding(pad)) {
+        item {
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                Text("Аналитика", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(7, 30, 90).forEach { n -> Chip("$n дн", period == n, 12.sp) { period = n } }
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    StatCell("выполнено", "${data.doneTotal}")
+                    StatCell("выполнение", "$pct%")
+                    StatCell("время дел", hm(data.doneMinutes))
+                }
+                Spacer(Modifier.height(22.dp))
+                Text(
+                    if (period > 30) "активность по неделям" else "активность по дням",
+                    fontFamily = Mono, fontSize = 11.sp, color = Dim
+                )
+                Spacer(Modifier.height(8.dp))
+                ActivityBars(data.days, period)
+                data.bestDay?.let {
+                    Spacer(Modifier.height(10.dp))
+                    Text("лучший день: ${it.date.format(fmt)} · ${it.done} дел", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+                }
+
+                Spacer(Modifier.height(22.dp))
+                Text("задачи", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                Spacer(Modifier.height(4.dp))
+                Text("выполнено ${data.tasksDone} · просрочено ${data.tasksOverdue}", fontSize = 16.sp)
+
+                Spacer(Modifier.height(22.dp))
+                Text("привычки", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                if (data.habitRates.isEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Пока нет привычек.", color = Dim)
+                }
+            }
+        }
+        items(data.habitRates, key = { it.item.id }) { r ->
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(r.item.title, fontSize = 16.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (r.scheduled == 0) "—" else "${r.done}/${r.scheduled} · ${(r.done * 100f / r.scheduled).roundToInt()}%",
+                        fontFamily = Mono, fontSize = 12.sp, color = Dim
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Segments(
+                    10, if (r.scheduled == 0) 0 else (r.done * 10f / r.scheduled).roundToInt(),
+                    height = 6.dp, gap = 3.dp
+                )
+            }
+        }
+        item { Spacer(Modifier.height(40.dp)) }
     }
 }
 

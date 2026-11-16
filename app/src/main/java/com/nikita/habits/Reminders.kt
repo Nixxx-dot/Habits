@@ -107,7 +107,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
             )
             val b = Notification.Builder(ctx, Reminders.CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(item.title)
                 .setContentText(item.note.ifBlank { "Пора. Отметь, когда сделаешь." })
                 .setContentIntent(open)

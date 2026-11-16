@@ -16,7 +16,7 @@ data class HabitStats(
     val rate30: Float get() = if (scheduled30 == 0) 0f else done30.toFloat() / scheduled30
 }
 
-private fun Item.firstDay(): LocalDate {
+fun Item.firstDay(): LocalDate {
     val created = Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).toLocalDate()
     val firstDone = doneDates.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.minOrNull()
     return if (firstDone != null && firstDone.isBefore(created)) firstDone else created

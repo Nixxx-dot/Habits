@@ -18,6 +18,25 @@ object ScreenTime {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
+    /** Минуты экранного времени за последние n дней, от старого к сегодняшнему. Система хранит дневную статистику около недели. */
+    fun lastDays(ctx: Context, n: Int = 7): List<Pair<LocalDate, Long>> {
+        val usm = ctx.getSystemService(UsageStatsManager::class.java)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now()
+        return (n - 1 downTo 0).map { k ->
+            val d = today.minusDays(k.toLong())
+            val start = d.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = if (k == 0) System.currentTimeMillis()
+            else d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val list = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)
+                .filter { it.packageName != ctx.packageName }
+            val byBucket = list.groupBy { it.firstTimeStamp }
+            val key = byBucket.keys.minByOrNull { kotlin.math.abs(it - start) }
+            val total = if (key == null) 0L else byBucket.getValue(key).sumOf { it.totalTimeInForeground } / 60_000
+            d to total
+        }
+    }
+
     /** Использование приложений за сегодня, по убыванию. */
     fun today(ctx: Context): List<AppUsage> {
         val start = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
