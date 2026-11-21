@@ -35,6 +35,7 @@ data class Item(
     val category: String = "",
     val durationMin: Int? = null,
     val intervalDays: Int? = null,         // привычка «каждые N дней», отсчёт от date (или от даты создания)
+    val needsCheck: Boolean = true,        // true: нужно сделать и отметить; false: фиксированное дело, просто стоит в расписании
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
 ) {
@@ -116,6 +117,7 @@ fun Item.toJson(withDone: Boolean = true): JSONObject = JSONObject().apply {
     put("category", category)
     put("duration", durationMin ?: JSONObject.NULL)
     put("interval", intervalDays ?: JSONObject.NULL)
+    put("check", needsCheck)
     put("created", createdAt)
     put("updated", updatedAt)
 }
@@ -126,9 +128,10 @@ fun itemFromJson(o: JSONObject): Item {
     fun strings(k: String): List<String> =
         o.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
     val created = o.optLong("created", System.currentTimeMillis())
+    val t = runCatching { ItemType.valueOf(o.optString("type", "HABIT")) }.getOrDefault(ItemType.HABIT)
     return Item(
         id = o.getString("id"),
-        type = runCatching { ItemType.valueOf(o.optString("type", "HABIT")) }.getOrDefault(ItemType.HABIT),
+        type = t,
         title = o.getString("title"),
         note = o.optString("note", ""),
         time = str("time"),
@@ -141,6 +144,8 @@ fun itemFromJson(o: JSONObject): Item {
         category = o.optString("category", ""),
         durationMin = if (o.isNull("duration")) null else o.getInt("duration"),
         intervalDays = if (o.isNull("interval")) null else o.getInt("interval"),
+        // старые записи без признака: события считаем фиксированными, остальное с отметкой
+        needsCheck = if (o.has("check")) o.getBoolean("check") else (t != ItemType.EVENT),
         createdAt = created,
         updatedAt = o.optLong("updated", created),
     )

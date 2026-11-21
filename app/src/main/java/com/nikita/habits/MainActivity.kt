@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
         val repo = ItemRepository.get(this)
         Reminders.scheduleAll(this, repo.all())
+        TodayCard.refresh(this)
         setContent {
             Theme {
                 var splash by rememberSaveable { mutableStateOf(true) }
@@ -151,7 +152,9 @@ private fun toMin(t: String) = t.substring(0, 2).toInt() * 60 + t.substring(3, 5
 
 private fun nextUp(todays: List<Item>): Item? {
     val now = LocalTime.now().let { it.hour * 60 + it.minute }
-    val pending = todays.filter { !it.isDone() && it.time != null }.sortedBy { toMin(it.time!!) }
+    val pending = todays.filter {
+        it.time != null && (if (it.needsCheck) !it.isDone() else (it.endMin() ?: 0) > now)
+    }.sortedBy { toMin(it.time!!) }
     return pending.firstOrNull { toMin(it.time!!) >= now } ?: pending.firstOrNull()
 }
 
@@ -161,7 +164,7 @@ private fun dayStreak(items: List<Item>): Int {
     var day = today
     var n = 0
     repeat(730) {
-        val s = items.filter { it.type == ItemType.HABIT && it.occursOn(day) }
+        val s = items.filter { it.type == ItemType.HABIT && it.needsCheck && it.occursOn(day) }
         if (s.isNotEmpty()) {
             if (s.all { it.isDone(day) }) n++ else if (day != today) return n
         }
@@ -447,7 +450,8 @@ fun TodayScreen(
     // по времени; записи без времени в конце
     val todays = items.filter { it.onToday(today) }
         .sortedWith(compareBy<Item>({ it.time == null }, { it.time }, { -it.priority }))
-    val done = todays.count { it.isDone() }
+    val checkable = todays.filter { it.needsCheck }
+    val done = checkable.count { it.isDone() }
     val next = nextUp(todays)
     val date = remember { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
     val screenMin = remember(tick) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
@@ -458,7 +462,7 @@ fun TodayScreen(
         item {
             AssistantHero(
                 assistant, name, date,
-                remaining = todays.size - done,
+                remaining = checkable.size - done,
                 modifier = Modifier.fillParentMaxHeight(0.86f)
             )
         }
@@ -466,7 +470,7 @@ fun TodayScreen(
             Column(Modifier.padding(horizontal = 20.dp)) {
                 
                 Spacer(Modifier.height(16.dp))
-                Segments(todays.size, done)
+                Segments(checkable.size, done)
                 Spacer(Modifier.height(18.dp))
             }
         }
@@ -526,13 +530,11 @@ fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
     val boxColor by animateColorAsState(if (done) Color.White else Color.Transparent, tween(200), label = "check")
     Column(Modifier.clickable(onClick = onEdit)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(24.dp).clickable(onClick = onToggle).background(boxColor).border(1.5.dp, Color.White),
-                contentAlignment = Alignment.Center
-            ) {
-                if (done) Icon(Icons.Default.Check, contentDescription = "Готово", tint = Color.Black, modifier = Modifier.size(18.dp))
-            }
-            Spacer(Modifier.width(14.dp))
+            Text(
+                x.time ?: "—", fontFamily = Mono, fontSize = 15.sp,
+                color = if (done || x.time == null) Dim else Color.White,
+                modifier = Modifier.width(56.dp)
+            )
             Column(Modifier.weight(1f)) {
                 Text(x.title, fontSize = 18.sp, color = if (done) Dim else Color.White)
                 if (x.note.isNotBlank()) {
@@ -541,12 +543,22 @@ fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
                 Spacer(Modifier.height(6.dp))
                 val meta = x.meta(x.type != ItemType.HABIT)
                 if (meta.isNotEmpty()) Text(meta, fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                if (x.type == ItemType.HABIT) {
+                if (x.type == ItemType.HABIT && x.needsCheck) {
                     Spacer(Modifier.height(6.dp))
                     WeekDots(x.lastDays(7))
                 }
             }
-            Text(x.time ?: "—", fontFamily = Mono, fontSize = 15.sp, color = if (done || x.time == null) Dim else Color.White)
+            Spacer(Modifier.width(12.dp))
+            if (x.needsCheck) {
+                Box(
+                    Modifier.size(32.dp).clickable(onClick = onToggle).background(boxColor).border(1.5.dp, Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (done) Icon(Icons.Default.Check, contentDescription = "Готово", tint = Color.Black, modifier = Modifier.size(22.dp))
+                }
+            } else {
+                Spacer(Modifier.size(32.dp))
+            }
         }
         HorizontalDivider(color = Line, thickness = 0.5.dp)
     }
@@ -647,6 +659,9 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
         AssistantSettingsSection(ctx)
+        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(24.dp))
+        CardSettingsSection(ctx)
         Spacer(Modifier.height(24.dp))
         Text("данные", fontFamily = Mono, fontSize = 11.sp, color = Dim)
         PermRow("Сохранить резервную копию") { exportLauncher.launch("jarvis-backup-${LocalDate.now()}.json") }
@@ -1705,7 +1720,7 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
                     ) { Text(hint, fontSize = 14.sp, color = Dim) }
                 }
             }
-            a.messages.forEachIndexed { i, m -> ChatBubble(m) { a.undoLine(i) } }
+            a.messages.forEachIndexed { i, msg -> ChatBubble(msg) { a.undoLine(i) } }
             if (a.busy) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
             a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
         }
@@ -1754,6 +1769,7 @@ fun AssistantSettingsSection(ctx: Context) {
     var name by remember { mutableStateOf(settings.userName) }
     var base by remember { mutableStateOf(settings.customBase) }
     var model by remember { mutableStateOf(settings.customModel) }
+    var persona by remember { mutableStateOf(settings.personaText()) }
     var status by remember { mutableStateOf<String?>(null) }
 
     Text("ассистент", fontFamily = Mono, fontSize = 11.sp, color = Dim)
@@ -1803,6 +1819,40 @@ fun AssistantSettingsSection(ctx: Context) {
         ) { Text("Проверить связь") }
         Spacer(Modifier.width(12.dp))
         status?.let { Text(it, fontFamily = Mono, fontSize = 12.sp, color = Dim, modifier = Modifier.weight(1f)) }
+    }
+
+    Spacer(Modifier.height(20.dp))
+    Text("характер", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Personas.presets.forEach { (label, text) ->
+            Chip(label, persona == text, 10.sp) { persona = text; settings.persona = text }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        persona, { persona = it; settings.persona = it },
+        label = { Text("Как должен говорить ассистент") },
+        minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth()
+    )
+    TextButton(onClick = { persona = Personas.BUTLER; settings.persona = "" }) { Text("Сбросить к стандартному") }
+    Text("Манеру можно поменять и словами: «Джарвис, говори короче».", fontSize = 12.sp, color = Dim)
+}
+
+@Composable
+fun CardSettingsSection(ctx: Context) {
+    var on by remember { mutableStateOf(TodayCard.isEnabled(ctx)) }
+    Text("уведомления", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Закреплённая карточка «Сегодня»", fontSize = 16.sp)
+            Text("Листай дела стрелками прямо в шторке, отмечай и переноси кнопками.", fontSize = 12.sp, color = Dim)
+        }
+        Switch(checked = on, onCheckedChange = { on = it; TodayCard.setEnabled(ctx, it) })
     }
 }
 
@@ -1854,6 +1904,8 @@ fun ItemDialog(
         )
     }
     var interval by remember { mutableStateOf(initial?.intervalDays ?: 2) }
+    var needsCheck by remember { mutableStateOf(initial?.needsCheck ?: (defaultType != ItemType.EVENT)) }
+    var checkTouched by remember { mutableStateOf(false) }
 
     // событие должно быть привязано к дате или к дням недели, иначе оно нигде не появится
     val canSave = title.isNotBlank() && (type != ItemType.EVENT || date != null || days.isNotEmpty())
@@ -1865,7 +1917,12 @@ fun ItemDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ItemType.values().forEach { t -> Chip(typeName(t), type == t, 10.sp) { type = t } }
+                    ItemType.values().forEach { t ->
+                        Chip(typeName(t), type == t, 10.sp) {
+                            type = t
+                            if (!checkTouched && initial == null) needsCheck = (t != ItemType.EVENT)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
@@ -1890,6 +1947,21 @@ fun ItemDialog(
                     }
                 }
 
+                if (type != ItemType.GOAL) {
+                    Spacer(Modifier.height(16.dp))
+                    Text("отметка", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Chip("нужна галочка", needsCheck, 11.sp) { needsCheck = true; checkTouched = true }
+                        Chip("фиксированное", !needsCheck, 11.sp) { needsCheck = false; checkTouched = true }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (needsCheck) "Нужно сделать и отметить: идёт в счётчик и статистику."
+                        else "Просто стоит в расписании: без галочки, в статистику не входит.",
+                        fontSize = 12.sp, color = Dim
+                    )
+                }
                 if (type == ItemType.TASK) {
                 Spacer(Modifier.height(16.dp))
                 Text("приоритет", fontFamily = Mono, fontSize = 11.sp, color = Dim)
@@ -2070,6 +2142,7 @@ fun ItemDialog(
                             note = note.trim(),
                             category = category.trim(),
                             priority = if (type == ItemType.TASK) priority else 0,
+                            needsCheck = if (type == ItemType.GOAL) true else needsCheck,
                             durationMin = if (type == ItemType.GOAL) null else duration,
                             time = if (type == ItemType.GOAL) null else time,
                             date = when {

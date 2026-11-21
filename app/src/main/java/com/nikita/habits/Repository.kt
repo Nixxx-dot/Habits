@@ -244,7 +244,10 @@ class ItemRepository private constructor(private val ctx: Context) {
             file.failWrite(out)
         }
         // после каждого изменения обновляем виджет (пока идёт загрузка, не трогаем)
-        if (ready) runCatching { TodayWidget.refresh(ctx) }
+        if (ready) {
+            runCatching { TodayWidget.refresh(ctx) }
+            runCatching { TodayCard.refresh(ctx) }
+        }
     }
 
     private fun snapshot() = JSONObject().apply {

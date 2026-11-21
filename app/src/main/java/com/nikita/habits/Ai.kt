@@ -127,6 +127,25 @@ class AiSettings(ctx: Context) {
 
     fun setKey(v: String) { p.edit().putString("key_" + preset.keyId, v).apply() }
 
+    /** Ключ Groq нужен для голосового ввода независимо от выбранной модели. */
+    fun groqKey(): String = (p.getString("key_groq", "") ?: "").trim()
+
+    /** Манера речи ассистента. Пусто: стиль по умолчанию (дворецкий). */
+    var persona: String
+        get() = p.getString("persona", "") ?: ""
+        set(v) { p.edit().putString("persona", v).apply() }
+
+    fun personaText(): String = persona.ifBlank { Personas.BUTLER }
+
+    var ttsEnabled: Boolean
+        get() = p.getBoolean("tts_on", true)
+        set(v) { p.edit().putBoolean("tts_on", v).apply() }
+
+    /** Пакет выбранного движка синтеза речи. Пусто: системный по умолчанию. */
+    var ttsEngine: String
+        get() = p.getString("tts_engine", "") ?: ""
+        set(v) { p.edit().putString("tts_engine", v).apply() }
+
     fun provider(): AiProvider {
         val pr = preset
         return if (pr.id == "custom") OpenAiCompatProvider(customBase, customModel, key())
@@ -142,4 +161,20 @@ class AiSettings(ctx: Context) {
     } catch (e: Exception) {
         "Ошибка: ${e.message}"
     }
+}
+
+object Personas {
+    const val BUTLER =
+        "Ты Джарвис: личный дворецкий хозяина и ассистент его ежедневника Habits. " +
+        "Говори по-русски, на «вы», вежливо и с сухим, едва заметным остроумием. " +
+        "Речь живая, а не канцелярский отчёт: «Будет сделано.», «Записал на завтра, пятнадцать ноль-ноль.», " +
+        "«Боюсь, на это время уже назначена учёба, но я всё равно вас записал.» " +
+        "Обращайся к хозяину по имени, но не в каждой фразе. Отвечай коротко: одна-две фразы."
+
+    val presets: List<Pair<String, String>> = listOf(
+        "Дворецкий" to BUTLER,
+        "Строгий" to "Ты ассистент ежедневника Habits. Говори по-русски, на «вы», сухо и по делу, без шуток и вежливых вступлений. Одна короткая фраза, только суть.",
+        "Друг" to "Ты ассистент ежедневника Habits. Говори по-русски, на «ты», тепло и по-дружески, с лёгким юмором и поддержкой. Коротко: одна-две фразы.",
+        "Кратко" to "Ты ассистент ежедневника Habits. Говори по-русски максимально коротко: несколько слов, без лишних подробностей."
+    )
 }

@@ -66,8 +66,8 @@ data class GoalProgress(
 
 fun goalProgress(goal: Item, all: List<Item>): GoalProgress {
     val linked = all.filter { it.goalId == goal.id }
-    val oneOff = linked.filter { it.type == ItemType.TASK || (it.type == ItemType.EVENT && it.repeatDays.isEmpty()) }
-    val habits = linked.filter { it.type == ItemType.HABIT && it.status != ItemStatus.ARCHIVED }
+    val oneOff = linked.filter { it.needsCheck && (it.type == ItemType.TASK || (it.type == ItemType.EVENT && it.repeatDays.isEmpty())) }
+    val habits = linked.filter { it.needsCheck && it.type == ItemType.HABIT && it.status != ItemStatus.ARCHIVED }
     val tasksDone = oneOff.count { it.status == ItemStatus.DONE || (it.status == ItemStatus.ARCHIVED && it.doneDates.isNotEmpty()) }
     val rates = habits.map { it.stats().rate30 }
     val parts = oneOff.size + habits.size

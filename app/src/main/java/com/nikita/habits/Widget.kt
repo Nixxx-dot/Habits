@@ -10,32 +10,38 @@ import android.view.View
 import android.widget.RemoteViews
 import java.time.LocalDate
 
-/** Виджет «Сегодня»: ближайшие невыполненные дела, квадратик слева отмечает дело выполненным. */
+/** Виджет «Сегодня»: ближайшие дела, квадратик слева отмечает дело выполненным (у фиксированных дел его нет). */
 object TodayWidget {
     private val rows = intArrayOf(R.id.w_row1, R.id.w_row2, R.id.w_row3, R.id.w_row4, R.id.w_row5)
     private val chks = intArrayOf(R.id.w_chk1, R.id.w_chk2, R.id.w_chk3, R.id.w_chk4, R.id.w_chk5)
     private val txts = intArrayOf(R.id.w_txt1, R.id.w_txt2, R.id.w_txt3, R.id.w_txt4, R.id.w_txt5)
 
     fun build(ctx: Context): RemoteViews {
+        val all = ItemRepository.get(ctx).all()
         val today = LocalDate.now()
-        val todays = itemsOnDay(ItemRepository.get(ctx).all(), today, today)
-        val done = todays.count { it.isDone() }
-        val pending = todays.filter { !it.isDone() }
-            .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
+        val todays = itemsOnDay(all, today, today)
+        val checkable = todays.filter { it.needsCheck }
+        val done = checkable.count { it.isDone() }
+        val list = relevantToday(all)
 
         val v = RemoteViews(ctx.packageName, R.layout.widget_today)
-        v.setTextViewText(R.id.w_title, "Сегодня  $done/${todays.size}")
+        v.setTextViewText(R.id.w_title, "Сегодня  $done/${checkable.size}")
         for (i in rows.indices) {
-            val x = pending.getOrNull(i)
+            val x = list.getOrNull(i)
             if (x == null) {
                 v.setViewVisibility(rows[i], View.GONE)
             } else {
                 v.setViewVisibility(rows[i], View.VISIBLE)
                 v.setTextViewText(txts[i], (x.time?.let { "$it  " } ?: "") + x.title)
-                v.setOnClickPendingIntent(chks[i], Reminders.actionIntent(ctx, Reminders.ACTION_DONE, x.id))
+                if (x.needsCheck) {
+                    v.setViewVisibility(chks[i], View.VISIBLE)
+                    v.setOnClickPendingIntent(chks[i], Reminders.actionIntent(ctx, Reminders.ACTION_DONE, x.id))
+                } else {
+                    v.setViewVisibility(chks[i], View.INVISIBLE)
+                }
             }
         }
-        v.setViewVisibility(R.id.w_empty, if (pending.isEmpty()) View.VISIBLE else View.GONE)
+        v.setViewVisibility(R.id.w_empty, if (list.isEmpty()) View.VISIBLE else View.GONE)
         v.setTextViewText(R.id.w_empty, if (todays.isEmpty()) "На сегодня пусто" else "Всё сделано")
 
         val open = PendingIntent.getActivity(

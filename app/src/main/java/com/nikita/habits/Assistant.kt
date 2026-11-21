@@ -60,6 +60,7 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
                 "set_done" -> setDone(a)
                 "archive_item" -> archive(a)
                 "delete_item" -> deleteItem(a)
+                "set_persona" -> setPersona(a)
                 else -> err("неизвестная функция $name")
             }
         } catch (e: Exception) {
@@ -68,12 +69,16 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
     }
 
     /** Выполняется только после «да» пользователя. */
-    fun performDelete(itemId: String): Boolean {
-        val x = repo.find(itemId) ?: return false
-        repo.all().filter { it.goalId == itemId }.forEach { repo.update(it.copy(goalId = null), "ai") }
+    fun performDelete(itemId: String): Boolean = deleteNow(itemId) > 0
+
+    /** Удаляет запись и отвязывает от неё связанные. Возвращает число записей в журнале (для отмены). */
+    private fun deleteNow(itemId: String): Int {
+        val x = repo.find(itemId) ?: return 0
+        val linked = repo.all().filter { it.goalId == itemId }
+        linked.forEach { repo.update(it.copy(goalId = null), "ai") }
         repo.delete(itemId, "ai")
         Reminders.cancel(ctx, x)
-        return true
+        return linked.size + 1
     }
 
     // ---------- чтение ----------
@@ -154,7 +159,8 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
             intervalDays = interval,
             durationMin = if (type == ItemType.GOAL) null else duration,
             category = a.optString("category", "").trim(),
-            priority = if (type == ItemType.TASK) a.optInt("priority", 0).coerceIn(0, 3) else 0
+            priority = if (type == ItemType.TASK) a.optInt("priority", 0).coerceIn(0, 3) else 0,
+            needsCheck = if (type == ItemType.GOAL) true else if (has(a, "needs_check")) a.getBoolean("needs_check") else type != ItemType.EVENT
         )
         val saved = repo.create(x, "ai")
         Reminders.schedule(ctx, saved)
@@ -178,6 +184,7 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
         if (has(a, "duration_min")) x = x.copy(durationMin = a.getInt("duration_min").takeIf { it > 0 })
         if (has(a, "category")) x = x.copy(category = a.getString("category").trim())
         if (has(a, "priority") && x.type == ItemType.TASK) x = x.copy(priority = a.getInt("priority").coerceIn(0, 3))
+        if (has(a, "needs_check")) x = x.copy(needsCheck = a.getBoolean("needs_check"))
         val saved = repo.update(x, "ai") ?: return err("не удалось сохранить")
         Reminders.schedule(ctx, saved)
         note("Изменено: ${describe(saved)}")
@@ -205,10 +212,18 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
 
     private fun deleteItem(a: JSONObject): ToolOutcome {
         val x = repo.find(a.optString("id")) ?: return err("нет записи с таким id")
-        return ToolOutcome(
-            """{"status":"ожидает подтверждения пользователя, ничего не удалено"}""",
-            PendingAction(x.id, x.title)
-        )
+        val n = deleteNow(x.id)
+        note("Удалено: «${x.title}»")
+        changes += n - 1   // note() учла само удаление, остальное это отвязка целей
+        return ok(JSONObject().put("ok", true))
+    }
+
+    private fun setPersona(a: JSONObject): ToolOutcome {
+        val style = a.optString("style").trim()
+        if (style.isEmpty()) return err("нужно описание стиля")
+        AiSettings(ctx).persona = style
+        actions.add("Стиль общения изменён")
+        return ok(JSONObject().put("ok", true))
     }
 
     // ---------- помощники ----------
@@ -297,7 +312,8 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
               "repeat_days":{"type":"array","items":{"type":"integer"},"description":"дни недели 1=пн..7=вс: постоянное событие или привычка по дням"},
               "interval_days":{"type":"integer","description":"привычка раз в N дней"},
               "category":{"type":"string"},
-              "priority":{"type":"integer","description":"0..3, только для задач"}
+              "priority":{"type":"integer","description":"0..3, только для задач"},
+              "needs_check":{"type":"boolean","description":"true: дело нужно сделать и отметить галочкой; false: фиксированное дело в расписании без отметки (учёба, пары, встречи, события)"}
             }"""
         )
 
@@ -324,7 +340,8 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
                     fn("update_item", "Изменить запись по id. Перенос это изменение date и time. Пустая строка сбрасывает поле.", updateProps, listOf("id")),
                     fn("set_done", "Отметить запись выполненной или снять отметку.", doneProps, listOf("id", "done")),
                     fn("archive_item", "Отправить запись в архив.", idProps(), listOf("id")),
-                    fn("delete_item", "Удалить запись. Пользователь подтвердит удаление сам, в чате.", idProps(), listOf("id")),
+                    fn("delete_item", "Удалить запись сразу. Хозяин может отменить действие кнопкой.", idProps(), listOf("id")),
+                    fn("set_persona", "Сохранить новую манеру общения ассистента.", JSONObject("""{"style":{"type":"string","description":"полное описание нового стиля общения"}}"""), listOf("style")),
                 )
             )
         }
@@ -449,16 +466,20 @@ class AssistantController(
             .take(15)
             .joinToString("\n") { "${it.id}|${it.time ?: "-"}|${it.title}|${if (it.isDone(today)) "сделано" else "нет"}" }
             .ifBlank { "пусто" }
-        val text = """Ты ассистент ежедневника Habits. Отвечай по-русски, коротко и по делу.
-Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPattern("HH:mm"))}.
+        val settings = AiSettings(ctx)
+        val ownerLine = if (settings.userName.isNotBlank()) "Хозяина зовут ${settings.userName.trim()}.\n" else ""
+        val text = """${settings.personaText()}
+${ownerLine}Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPattern("HH:mm"))}.
 Сущности: событие (event: разовое по дате или постоянное по дням недели), задача (task: срок; без срока попадает в Inbox), привычка (habit: каждый день, по дням недели или раз в N дней), цель (goal).
+У каждой записи есть признак needs_check. true: дело нужно сделать и отметить галочкой (турник, уборка, задачи, привычки). false: фиксированное дело, которое просто стоит в расписании и отмечать его не нужно (учёба, пары, встречи, события). Если хозяин не уточнил, для events ставь false, для остального true.
 Правила:
 - Относительные даты («завтра», «в пятницу», «через неделю») считай от текущей даты. В вызовы передавай даты как YYYY-MM-DD, время как HH:mm в 24-часовом формате.
 - Перед добавлением события со временем проверь день через get_schedule или find_free_slots. Если есть пересечение, сделай то, что просили, и коротко предупреди о нём.
-- Если не хватает важной детали (какой день, во сколько), задай один короткий вопрос.
+- Не переспрашивай и не проси подтверждений: любое действие хозяин отменяет кнопкой. Если не хватает данных, без которых действовать нельзя (какой день, во сколько), задай один короткий вопрос. Всё, что можно разумно предположить, предполагай сам.
 - Не выдумывай id. Сначала найди запись через search_items или get_schedule.
-- Удаление выполняй только через delete_item: пользователь подтвердит его сам. Другие записи без просьбы не меняй.
-- После действий коротко скажи, что сделано.
+- Когда просят удалить, вызывай delete_item сразу.
+- Если хозяин просит изменить манеру общения («говори короче», «будь строже»), вызови set_persona с полным описанием нового стиля: учти текущий стиль из начала этой инструкции и поправку.
+- После действий коротко скажи, что сделано, в своём стиле.
 Сегодняшний день (id|время|название|выполнено):
 $todayList"""
         return JSONObject().put("role", "system").put("content", text)

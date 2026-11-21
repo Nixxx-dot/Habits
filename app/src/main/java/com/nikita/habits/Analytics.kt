@@ -22,7 +22,7 @@ data class AnalyticsData(
  * Время дел считается по длительности выполненных записей (если она указана).
  */
 fun analytics(all: List<Item>, period: Int, today: LocalDate = LocalDate.now()): AnalyticsData {
-    val items = all.filter { it.type != ItemType.GOAL }
+    val items = all.filter { it.type != ItemType.GOAL && it.needsCheck }
     val first = items.associate { it.id to it.firstDay() }
 
     fun scheduledOn(x: Item, d: LocalDate): Boolean {
