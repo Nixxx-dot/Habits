@@ -99,7 +99,7 @@ class ReminderReceiver : BroadcastReceiver() {
         )
         val details = listOfNotNull(
             item.time,
-            item.durationMin?.let { "$it мин" },
+            item.durationMin?.let { "до ${minToHhmm(item.endMin() ?: 0)}" },
             item.category.takeIf { it.isNotBlank() }?.let { "#$it" }
         ).joinToString(" · ")
         val body = listOf(details, item.note).filter { it.isNotBlank() }.joinToString("\n")

@@ -89,7 +89,7 @@ object TodayCard {
 
         val line = listOfNotNull(
             x.time,
-            x.durationMin?.let { "$it мин" },
+            x.durationMin?.let { "до ${minToHhmm(x.endMin() ?: 0)}" },
             if (x.needsCheck) null else "фиксированное"
         ).joinToString(" · ")
 

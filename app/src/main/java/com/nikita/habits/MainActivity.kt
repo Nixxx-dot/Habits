@@ -660,6 +660,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
         Spacer(Modifier.height(20.dp))
         AssistantSettingsSection(ctx)
         Spacer(Modifier.height(24.dp))
+        VoiceSettingsSection(ctx)
         Spacer(Modifier.height(24.dp))
         CardSettingsSection(ctx)
         Spacer(Modifier.height(24.dp))
@@ -844,7 +845,7 @@ private fun Item.meta(includeType: Boolean): String {
     val parts = mutableListOf<String>()
     if (includeType) parts.add(typeName(type))
     if (priority > 0 && type == ItemType.TASK) parts.add("!".repeat(priority))
-    if (durationMin != null) parts.add(hm(durationMin.toLong()))
+    if (durationMin != null) parts.add(if (time != null) "до " + minToHhmm(endMin() ?: 0) else hm(durationMin.toLong()))
     if (category.isNotBlank()) parts.add("#$category")
     return parts.joinToString(" · ")
 }
@@ -1678,7 +1679,11 @@ private fun ConfirmCard(p: PendingAction, onYes: () -> Unit, onNo: () -> Unit) {
 @Composable
 fun AssistantHero(a: AssistantController, name: String, date: String, remaining: Int, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
+    var recording by remember { mutableStateOf(false) }
+    var transcribing by remember { mutableStateOf(false) }
+    val recorder = remember { VoiceRecorder(ctx) }
     val scroll = rememberScrollState()
     val hour = remember { LocalTime.now().hour }
     val greeting = when (hour) {
@@ -1688,11 +1693,50 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
         else -> "Доброй ночи"
     }
     LaunchedEffect(a.messages.size, a.busy, a.pending) { scroll.animateScrollTo(scroll.maxValue) }
+    DisposableEffect(Unit) { onDispose { recorder.stop() } }
+
+    fun toast(s: String) { Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show() }
 
     fun submit() {
         if (input.isNotBlank() && !a.busy) {
             a.send(input.trim())
             input = ""
+        }
+    }
+
+    fun startRecording() {
+        Speaker.stop()
+        recording = recorder.start()
+        if (!recording) toast("Не удалось включить микрофон")
+    }
+
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording() else toast("Без разрешения на микрофон голос не работает")
+    }
+
+    fun stopAndSend() {
+        recording = false
+        val file = recorder.stop()
+        if (file == null) {
+            toast("Слишком коротко, попробуй ещё раз")
+            return
+        }
+        transcribing = true
+        scope.launch {
+            val r = Whisper.transcribe(ctx, file)
+            transcribing = false
+            r.onSuccess { text ->
+                if (text.isBlank()) toast("Не расслышала, повтори") else a.send(text, spoken = true)
+            }.onFailure { e -> toast(e.message ?: "Ошибка распознавания") }
+        }
+    }
+
+    fun onMic() {
+        if (a.busy || transcribing) return
+        when {
+            recording -> stopAndSend()
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> startRecording()
+            else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -1725,7 +1769,13 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
             a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
         }
 
-        Spacer(Modifier.height(8.dp))
+        if (recording || transcribing) {
+            Text(
+                if (recording) "● слушаю… нажми ещё раз, чтобы отправить" else "распознаю…",
+                fontFamily = Mono, fontSize = 12.sp, color = Dim,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 input, { input = it },
@@ -1738,15 +1788,20 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier.size(56.dp).background(Color.White).clickable {
-                    if (input.isBlank()) {
-                        Toast.makeText(ctx, "Голосовой ввод будет в следующем обновлении", Toast.LENGTH_SHORT).show()
-                    } else submit()
+                    if (input.isBlank() && !recording) onMic()
+                    else if (recording) onMic()
+                    else submit()
                 },
                 contentAlignment = Alignment.Center
             ) {
+                val icon = when {
+                    recording -> R.drawable.ic_stop
+                    input.isBlank() -> R.drawable.ic_mic
+                    else -> R.drawable.ic_send
+                }
                 Icon(
-                    painterResource(if (input.isBlank()) R.drawable.ic_mic else R.drawable.ic_send),
-                    contentDescription = if (input.isBlank()) "Микрофон" else "Отправить",
+                    painterResource(icon),
+                    contentDescription = if (recording) "Остановить запись" else if (input.isBlank()) "Микрофон" else "Отправить",
                     tint = Color.Black, modifier = Modifier.size(24.dp)
                 )
             }
@@ -1840,6 +1895,60 @@ fun AssistantSettingsSection(ctx: Context) {
 }
 
 @Composable
+private fun SelRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(20.dp).then(if (selected) Modifier.background(Color.White) else Modifier.border(1.5.dp, Color.White)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Text(label, fontSize = 16.sp)
+    }
+}
+
+@Composable
+fun VoiceSettingsSection(ctx: Context) {
+    val settings = remember { AiSettings(ctx) }
+    var enabled by remember { mutableStateOf(settings.ttsEnabled) }
+    var engine by remember { mutableStateOf(settings.ttsEngine) }
+    var engines by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    LaunchedEffect(Unit) { engines = Speaker.listEngines(ctx) }
+
+    Text("озвучка", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Chip("включена", enabled, 11.sp) { enabled = true; settings.ttsEnabled = true }
+        Chip("выключена", !enabled, 11.sp) { enabled = false; settings.ttsEnabled = false; Speaker.stop() }
+    }
+    if (enabled) {
+        Spacer(Modifier.height(8.dp))
+        Text("Говорит вслух, когда ты обращаешься голосом. Движок выбери из установленных на телефоне (Silero, Piper, встроенный).", fontSize = 12.sp, color = Dim)
+        Spacer(Modifier.height(4.dp))
+        SelRow("Системный по умолчанию", engine.isBlank()) { engine = ""; settings.ttsEngine = "" }
+        val list = engines
+        if (list == null) {
+            Text("ищу движки…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+        } else {
+            list.forEach { (pkg, label) ->
+                SelRow(label, engine == pkg) { engine = pkg; settings.ttsEngine = pkg }
+            }
+            if (list.isEmpty()) Text("Установленные движки не найдены.", fontSize = 12.sp, color = Dim)
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { Speaker.speak(ctx, "Добрый вечер. Завтра в пятнадцать ноль-ноль у вас математика на один час.") },
+            shape = RectangleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+        ) { Text("Проверить голос") }
+    }
+}
+
+@Composable
 fun CardSettingsSection(ctx: Context) {
     var on by remember { mutableStateOf(TodayCard.isEnabled(ctx)) }
     Text("уведомления", fontFamily = Mono, fontSize = 11.sp, color = Dim)
@@ -1888,7 +1997,9 @@ fun ItemDialog(
     var note by remember { mutableStateOf(initial?.note ?: "") }
     var category by remember { mutableStateOf(initial?.category ?: "") }
     var priority by remember { mutableStateOf(initial?.priority ?: 0) }
-    var duration by remember { mutableStateOf(initial?.durationMin) }
+    var endTime by remember {
+        mutableStateOf(initial?.takeIf { it.durationMin != null && it.time != null }?.let { minToHhmm(it.endMin() ?: 0) })
+    }
     var time by remember { mutableStateOf(initial?.time) }
     var date by remember { mutableStateOf(if (initial == null) defaultDate else initial.date) }
     var days by remember { mutableStateOf(initial?.repeatDays ?: emptySet()) }
@@ -1908,7 +2019,10 @@ fun ItemDialog(
     var checkTouched by remember { mutableStateOf(false) }
 
     // событие должно быть привязано к дате или к дням недели, иначе оно нигде не появится
-    val canSave = title.isNotBlank() && (type != ItemType.EVENT || date != null || days.isNotEmpty())
+    val t0 = time
+    val e0 = endTime
+    val endOk = e0 == null || t0 == null || hhmmToMin(e0) > hhmmToMin(t0)
+    val canSave = title.isNotBlank() && endOk && (type != ItemType.EVENT || date != null || days.isNotEmpty())
     val showDate = type != ItemType.HABIT || repeatMode == RepeatMode.INTERVAL
 
     AlertDialog(
@@ -1992,12 +2106,27 @@ fun ItemDialog(
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    Text("длительность, мин", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf<Int?>(null, 15, 30, 45, 60, 90, 120).forEach { v ->
-                            Chip(v?.toString() ?: "нет", duration == v, 11.sp) { duration = v }
-                        }
+                    Text("время окончания (необязательно)", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = {
+                                val st = time
+                                val cur = endTime ?: st?.let { minToHhmm(hhmmToMin(it) + 60) } ?: "09:00"
+                                TimePickerDialog(
+                                    ctx, { _, h, m -> endTime = String.format("%02d:%02d", h, m) },
+                                    cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
+                                ).show()
+                            },
+                            enabled = time != null,
+                            shape = RectangleShape,
+                            border = BorderStroke(1.dp, Color.White)
+                        ) { Text(endTime ?: "не задано", fontFamily = Mono) }
+                        if (endTime != null) TextButton(onClick = { endTime = null }) { Text("убрать") }
+                    }
+                    if (time == null) {
+                        Text("сначала укажи время начала", fontSize = 12.sp, color = Dim)
+                    } else if (!endOk) {
+                        Text("окончание должно быть позже начала", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
 
@@ -2134,6 +2263,14 @@ fun ItemDialog(
                 enabled = canSave,
                 onClick = {
                     val base = initial ?: Item(id = UUID.randomUUID().toString(), title = "")
+                    val tS = time
+                    val tE = endTime
+                    val durationOut: Int? = when {
+                        type == ItemType.GOAL -> null
+                        tS != null && tE != null -> (hhmmToMin(tE) - hhmmToMin(tS)).takeIf { it > 0 }
+                        tS != null -> null
+                        else -> initial?.durationMin
+                    }
                     val habitInterval = type == ItemType.HABIT && repeatMode == RepeatMode.INTERVAL
                     onSave(
                         base.copy(
@@ -2143,7 +2280,7 @@ fun ItemDialog(
                             category = category.trim(),
                             priority = if (type == ItemType.TASK) priority else 0,
                             needsCheck = if (type == ItemType.GOAL) true else needsCheck,
-                            durationMin = if (type == ItemType.GOAL) null else duration,
+                            durationMin = durationOut,
                             time = if (type == ItemType.GOAL) null else time,
                             date = when {
                                 type == ItemType.HABIT -> if (habitInterval) (date ?: LocalDate.now().toString()) else null

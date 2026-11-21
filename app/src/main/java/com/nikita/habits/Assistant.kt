@@ -142,7 +142,7 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
         val time = time(a, "time")
         if (type == ItemType.EVENT && date == null && days.isEmpty()) return err("для события нужна дата или repeat_days")
         val interval = if (type == ItemType.HABIT && has(a, "interval_days")) a.getInt("interval_days").takeIf { it >= 2 } else null
-        val duration = if (has(a, "duration_min")) a.getInt("duration_min").takeIf { it > 0 } else null
+        val duration = durationFrom(a, time)
 
         val x = Item(
             id = UUID.randomUUID().toString(),
@@ -181,7 +181,7 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
         if (has(a, "date")) x = x.copy(date = date(a, "date"))
         if (has(a, "repeat_days")) x = x.copy(repeatDays = intList(a, "repeat_days").toSet())
         if (has(a, "interval_days")) x = x.copy(intervalDays = a.getInt("interval_days").takeIf { it >= 2 })
-        if (has(a, "duration_min")) x = x.copy(durationMin = a.getInt("duration_min").takeIf { it > 0 })
+        if (has(a, "end_time") || has(a, "duration_min")) x = x.copy(durationMin = durationFrom(a, x.time))
         if (has(a, "category")) x = x.copy(category = a.getString("category").trim())
         if (has(a, "priority") && x.type == ItemType.TASK) x = x.copy(priority = a.getInt("priority").coerceIn(0, 3))
         if (has(a, "needs_check")) x = x.copy(needsCheck = a.getBoolean("needs_check"))
@@ -227,6 +227,19 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
     }
 
     // ---------- помощники ----------
+
+    /** Длительность из end_time (приоритетно) или duration_min. */
+    private fun durationFrom(a: JSONObject, start: String?): Int? {
+        if (has(a, "end_time")) {
+            val end = time(a, "end_time")
+            if (end != null && start != null) {
+                val d = hhmmToMin(end) - hhmmToMin(start)
+                if (d > 0) return d
+                throw IllegalArgumentException("end_time должно быть позже time")
+            }
+        }
+        return if (has(a, "duration_min")) a.getInt("duration_min").takeIf { it > 0 } else null
+    }
 
     private fun note(s: String) { actions.add(s); changes++ }
 
@@ -308,7 +321,8 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
               "note":{"type":"string"},
               "date":{"type":"string","description":"YYYY-MM-DD. Дата разового события или срок задачи"},
               "time":{"type":"string","description":"HH:mm, 24 часа"},
-              "duration_min":{"type":"integer","description":"длительность в минутах"},
+              "end_time":{"type":"string","description":"HH:mm, время окончания; длительность считается сама"},
+              "duration_min":{"type":"integer","description":"длительность в минутах, если нет end_time"},
               "repeat_days":{"type":"array","items":{"type":"integer"},"description":"дни недели 1=пн..7=вс: постоянное событие или привычка по дням"},
               "interval_days":{"type":"integer","description":"привычка раз в N дней"},
               "category":{"type":"string"},
@@ -364,7 +378,7 @@ class AssistantController(
 
     private val history = mutableListOf<JSONObject>()   // без системного сообщения
 
-    fun send(text: String) {
+    fun send(text: String, spoken: Boolean = false) {
         if (busy || text.isBlank()) return
         pending = null
         messages.add(ChatLine(ChatRole.User, text))
@@ -377,7 +391,7 @@ class AssistantController(
         busy = true
         scope.launch {
             try {
-                loop(settings)
+                loop(settings, spoken)
             } catch (e: AiException) {
                 messages.add(ChatLine(ChatRole.Assistant, e.userMessage))
             } catch (e: Exception) {
@@ -390,7 +404,7 @@ class AssistantController(
         }
     }
 
-    private suspend fun loop(settings: AiSettings) {
+    private suspend fun loop(settings: AiSettings, spoken: Boolean) {
         val provider = settings.provider()
         val tools = AssistantTools(ctx, repo)
         var step = 0
@@ -411,6 +425,7 @@ class AssistantController(
             if (r.toolCalls.isEmpty()) {
                 val text = (r.text ?: "").trim().ifBlank { if (tools.actions.isEmpty()) "Готово." else "Сделано." }
                 messages.add(ChatLine(ChatRole.Assistant, text, tools.actions.toList(), tools.changes))
+                if (spoken) Speaker.speak(ctx, text)
                 return
             }
             for (c in r.toolCalls) {
@@ -473,6 +488,7 @@ ${ownerLine}Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPa
 Сущности: событие (event: разовое по дате или постоянное по дням недели), задача (task: срок; без срока попадает в Inbox), привычка (habit: каждый день, по дням недели или раз в N дней), цель (goal).
 У каждой записи есть признак needs_check. true: дело нужно сделать и отметить галочкой (турник, уборка, задачи, привычки). false: фиксированное дело, которое просто стоит в расписании и отмечать его не нужно (учёба, пары, встречи, события). Если хозяин не уточнил, для events ставь false, для остального true.
 Правила:
+- Время окончания передавай через end_time (HH:mm). Если хозяин называет длительность («на час»), посчитай end_time сам.
 - Относительные даты («завтра», «в пятницу», «через неделю») считай от текущей даты. В вызовы передавай даты как YYYY-MM-DD, время как HH:mm в 24-часовом формате.
 - Перед добавлением события со временем проверь день через get_schedule или find_free_slots. Если есть пересечение, сделай то, что просили, и коротко предупреди о нём.
 - Не переспрашивай и не проси подтверждений: любое действие хозяин отменяет кнопкой. Если не хватает данных, без которых действовать нельзя (какой день, во сколько), задай один короткий вопрос. Всё, что можно разумно предположить, предполагай сам.
