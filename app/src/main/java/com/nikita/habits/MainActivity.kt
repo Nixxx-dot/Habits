@@ -139,7 +139,6 @@ enum class Screen(val label: String) {
     Search("Поиск"),
     ScreenTime("Экранное время"),
     Analytics("Аналитика"),
-    Coach("Коуч"),
     Block("Блокировка"),
     Archive("Архив"),
     History("История"),
@@ -340,7 +339,6 @@ fun App(repo: ItemRepository) {
                 )
                 Screen.ScreenTime -> ScreenTimeScreen(ctx, tick, pad)
                 Screen.Analytics -> AnalyticsScreen(items, pad)
-                Screen.Coach -> Placeholder(pad, "Коуч", "Чат с нейросетью. Там же можно будет добавлять задачи словами.")
                 Screen.Block -> Placeholder(pad, "Блокировка", "Ограничения для отвлекающих приложений.")
                 Screen.Search -> SearchScreen(items, pad, onEdit = { editing = it; showEditor = true })
                 Screen.History -> HistoryScreen(repo, items, pad, onUndo = { undoLast() })
@@ -463,7 +461,7 @@ fun TodayScreen(
             AssistantHero(
                 assistant, name, date,
                 remaining = checkable.size - done,
-                modifier = Modifier.fillParentMaxHeight(0.86f)
+                modifier = Modifier.fillParentMaxHeight(0.72f)
             )
         }
         item {
@@ -530,18 +528,22 @@ fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
     val boxColor by animateColorAsState(if (done) Color.White else Color.Transparent, tween(200), label = "check")
     Column(Modifier.clickable(onClick = onEdit)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                x.time ?: "—", fontFamily = Mono, fontSize = 15.sp,
-                color = if (done || x.time == null) Dim else Color.White,
-                modifier = Modifier.width(56.dp)
-            )
+            Column(Modifier.width(56.dp)) {
+                Text(
+                    x.time ?: "—", fontFamily = Mono, fontSize = 15.sp,
+                    color = if (done || x.time == null) Dim else Color.White
+                )
+                if (x.time != null && x.durationMin != null) {
+                    Text(minToHhmm(x.endMin() ?: 0), fontFamily = Mono, fontSize = 13.sp, color = Color(0xFF5E5E5E))
+                }
+            }
             Column(Modifier.weight(1f)) {
                 Text(x.title, fontSize = 18.sp, color = if (done) Dim else Color.White)
                 if (x.note.isNotBlank()) {
                     Text(x.note, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.height(6.dp))
-                val meta = x.meta(x.type != ItemType.HABIT)
+                val meta = x.meta(x.type != ItemType.HABIT, includeEnd = false)
                 if (meta.isNotEmpty()) Text(meta, fontFamily = Mono, fontSize = 11.sp, color = Dim)
                 if (x.type == ItemType.HABIT && x.needsCheck) {
                     Spacer(Modifier.height(6.dp))
@@ -626,6 +628,9 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     fun open(i: Intent) { runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     fun toast(t: String) { Toast.makeText(ctx, t, Toast.LENGTH_LONG).show() }
     var pendingImport by remember { mutableStateOf<String?>(null) }
+    var askKeys by remember { mutableStateOf(false) }
+    var includeKeys by remember { mutableStateOf(false) }
+    var restoreTick by remember { mutableIntStateOf(0) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -633,7 +638,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
         if (uri != null) {
             val out = ctx.contentResolver.openOutputStream(uri)
             val ok = out != null && runCatching {
-                out.use { it.write(repo.exportJson().toByteArray(Charsets.UTF_8)) }
+                out.use { it.write(repo.exportJson(SettingsBackup.export(ctx, includeKeys)).toByteArray(Charsets.UTF_8)) }
             }.isSuccess
             toast(if (ok) "Резервная копия сохранена" else "Не удалось сохранить файл")
         }
@@ -658,14 +663,16 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
-        AssistantSettingsSection(ctx)
-        Spacer(Modifier.height(24.dp))
-        VoiceSettingsSection(ctx)
-        Spacer(Modifier.height(24.dp))
-        CardSettingsSection(ctx)
+        key(restoreTick) {
+            AssistantSettingsSection(ctx)
+            Spacer(Modifier.height(24.dp))
+            VoiceSettingsSection(ctx)
+            Spacer(Modifier.height(24.dp))
+            CardSettingsSection(ctx)
+        }
         Spacer(Modifier.height(24.dp))
         Text("данные", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-        PermRow("Сохранить резервную копию") { exportLauncher.launch("jarvis-backup-${LocalDate.now()}.json") }
+        PermRow("Сохранить резервную копию") { askKeys = true }
         PermRow("Восстановить из копии") { importLauncher.launch(arrayOf("*/*")) }
         Spacer(Modifier.height(24.dp))
         Text("разрешения", fontFamily = Mono, fontSize = 11.sp, color = Dim)
@@ -679,14 +686,39 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
         Spacer(Modifier.height(40.dp))
     }
 
+    if (askKeys) {
+        val fileName = "habits-backup-${LocalDate.now()}.json"
+        AlertDialog(
+            onDismissRequest = { askKeys = false },
+            title = { Text("Резервная копия") },
+            text = {
+                Text(
+                    "В копию попадут записи, история и все настройки: ассистент, характер, озвучка, карточка. " +
+                        "API-ключи можно не включать. Файл с ключами храни как пароль."
+                )
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { askKeys = false }) { Text("Отмена") }
+                    TextButton(onClick = { includeKeys = false; askKeys = false; exportLauncher.launch(fileName) }) { Text("Без ключей") }
+                    TextButton(onClick = { includeKeys = true; askKeys = false; exportLauncher.launch(fileName) }) { Text("С ключами") }
+                }
+            }
+        )
+    }
+
     pendingImport?.let { text ->
         AlertDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text("Восстановить из копии?") },
             text = {
+                val (hasSettings, hasKeys) = SettingsBackup.info(text)
                 Text(
                     "Текущие данные (${repo.all().size} записей) будут заменены данными из файла " +
-                        "(${repo.previewImport(text) ?: 0}). Копия текущих сохранится на устройстве."
+                        "(${repo.previewImport(text) ?: 0})." +
+                        (if (hasSettings) " Настройки приложения тоже будут заменены" +
+                            (if (hasKeys) " вместе с API-ключами." else ", ключи останутся прежними.") else "") +
+                        " Копия текущих записей сохранится на устройстве."
                 )
             },
             confirmButton = {
@@ -698,7 +730,9 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
                         old.forEach { Reminders.cancel(ctx, it) }
                         Reminders.scheduleAll(ctx, repo.all())
                         onChanged()
-                        toast("Восстановлено записей: ${r.getOrNull()}")
+                        val nSet = SettingsBackup.restore(ctx, runCatching { org.json.JSONObject(text).optJSONObject("settings") }.getOrNull())
+                        restoreTick++
+                        toast("Восстановлено записей: ${r.getOrNull()}" + if (nSet > 0) ", настроек: $nSet" else "")
                     } else {
                         toast("Не удалось восстановить")
                     }
@@ -841,11 +875,11 @@ fun BaseScreen(
 
 // ---------- мета-строка: приоритет, длительность, категория ----------
 
-private fun Item.meta(includeType: Boolean): String {
+private fun Item.meta(includeType: Boolean, includeEnd: Boolean = true): String {
     val parts = mutableListOf<String>()
     if (includeType) parts.add(typeName(type))
     if (priority > 0 && type == ItemType.TASK) parts.add("!".repeat(priority))
-    if (durationMin != null) parts.add(if (time != null) "до " + minToHhmm(endMin() ?: 0) else hm(durationMin.toLong()))
+    if (includeEnd && durationMin != null) parts.add(if (time != null) "до " + minToHhmm(endMin() ?: 0) else hm(durationMin.toLong()))
     if (category.isNotBlank()) parts.add("#$category")
     return parts.joinToString(" · ")
 }
@@ -1645,14 +1679,14 @@ fun AnalyticsScreen(all: List<Item>, pad: PaddingValues) {
 @Composable
 private fun ChatBubble(m: ChatLine, onUndo: () -> Unit) {
     if (m.role == ChatRole.User) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.End) {
             Box(Modifier.widthIn(max = 280.dp).border(1.dp, Color.White).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(m.text, fontSize = 15.sp)
             }
         }
     } else {
-        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-            Text(m.text, fontSize = 16.sp)
+        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+            Text(m.text, fontSize = 15.sp)
             m.actions.forEach { Text("· $it", fontFamily = Mono, fontSize = 12.sp, color = Dim) }
             if (m.undoCount > 0) {
                 Spacer(Modifier.height(6.dp))
@@ -1680,6 +1714,7 @@ private fun ConfirmCard(p: PendingAction, onYes: () -> Unit, onNo: () -> Unit) {
 fun AssistantHero(a: AssistantController, name: String, date: String, remaining: Int, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val owner = LocalLifecycleOwner.current
     var input by remember { mutableStateOf("") }
     var recording by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
@@ -1693,7 +1728,16 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
         else -> "Доброй ночи"
     }
     LaunchedEffect(a.messages.size, a.busy, a.pending) { scroll.animateScrollTo(scroll.maxValue) }
-    DisposableEffect(Unit) { onDispose { recorder.stop() } }
+    // live не должен слушать, когда приложение свёрнуто или экран закрыт
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) a.stopLive() }
+        owner.lifecycle.addObserver(obs)
+        onDispose {
+            owner.lifecycle.removeObserver(obs)
+            recorder.stop()
+            a.stopLive()
+        }
+    }
 
     fun toast(s: String) { Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show() }
 
@@ -1712,6 +1756,9 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else toast("Без разрешения на микрофон голос не работает")
+    }
+    val livePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) a.startLive() else toast("Без разрешения на микрофон live не работает")
     }
 
     fun stopAndSend() {
@@ -1740,41 +1787,43 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
         }
     }
 
+    fun toggleLive() {
+        when {
+            a.liveOn -> a.stopLive()
+            recording || transcribing -> toast("Сначала закончи обычную запись")
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> a.startLive()
+            else -> livePermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val status = when {
+        recording -> "● слушаю… нажми ещё раз, чтобы отправить"
+        transcribing || a.liveWorking -> "распознаю…"
+        a.liveOn && a.liveHearing -> "● слышу"
+        a.liveOn && a.busy -> "думаю…"
+        a.liveOn -> "● live: говори, я слушаю"
+        else -> null
+    }
+
     Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             greeting + if (name.isNotBlank()) ", $name" else "",
-            fontSize = 30.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp
+            fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp
         )
         if (a.messages.isEmpty()) {
-            Text("С чего начнём?", fontSize = 30.sp, color = Dim, letterSpacing = (-1).sp)
+            Text("С чего начнём?", fontSize = 26.sp, color = Dim, letterSpacing = (-1).sp)
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(8.dp))
 
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-            if (a.messages.isEmpty()) {
-                listOf(
-                    "Добавь на завтра в 15:00 математику на час",
-                    "Что у меня сегодня?",
-                    "Когда завтра свободно?"
-                ).forEach { hint ->
-                    Box(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp).border(1.dp, Line)
-                            .clickable { input = hint }.padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) { Text(hint, fontSize = 14.sp, color = Dim) }
-                }
-            }
             a.messages.forEachIndexed { i, msg -> ChatBubble(msg) { a.undoLine(i) } }
-            if (a.busy) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            if (a.busy && !a.liveOn) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
             a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
         }
 
-        if (recording || transcribing) {
-            Text(
-                if (recording) "● слушаю… нажми ещё раз, чтобы отправить" else "распознаю…",
-                fontFamily = Mono, fontSize = 12.sp, color = Dim,
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
+        if (status != null) {
+            Text(status, fontFamily = Mono, fontSize = 12.sp, color = Dim, modifier = Modifier.padding(vertical = 4.dp))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -1787,27 +1836,34 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
             )
             Spacer(Modifier.width(8.dp))
             Box(
-                Modifier.size(56.dp).background(Color.White).clickable {
-                    if (input.isBlank() && !recording) onMic()
-                    else if (recording) onMic()
-                    else submit()
+                Modifier.size(52.dp).background(Color.White).clickable {
+                    when {
+                        a.liveOn -> a.stopLive()
+                        recording || input.isBlank() -> onMic()
+                        else -> submit()
+                    }
                 },
                 contentAlignment = Alignment.Center
             ) {
                 val icon = when {
-                    recording -> R.drawable.ic_stop
+                    a.liveOn || recording -> R.drawable.ic_stop
                     input.isBlank() -> R.drawable.ic_mic
                     else -> R.drawable.ic_send
                 }
                 Icon(
                     painterResource(icon),
-                    contentDescription = if (recording) "Остановить запись" else if (input.isBlank()) "Микрофон" else "Отправить",
+                    contentDescription = if (a.liveOn || recording) "Остановить" else if (input.isBlank()) "Микрофон" else "Отправить",
                     tint = Color.Black, modifier = Modifier.size(24.dp)
                 )
             }
         }
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text("осталось $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            SmallButton(if (a.liveOn) "live: стоп" else "live") { toggleLive() }
             Text(date, fontFamily = Mono, fontSize = 12.sp, color = Dim)
         }
     }

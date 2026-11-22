@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -378,6 +379,67 @@ class AssistantController(
 
     private val history = mutableListOf<JSONObject>()   // без системного сообщения
 
+    // ---------- режим live: непрерывный голосовой диалог ----------
+    var liveOn by mutableStateOf(false)
+        private set
+    var liveHearing by mutableStateOf(false)       // сейчас слышу речь
+        private set
+    var liveWorking by mutableStateOf(false)       // идёт распознавание фразы
+        private set
+    private var listener: LiveListener? = null
+    private var queuedLive: String? = null
+    private var speakEpoch = 0                      // растёт, когда хозяин перебивает; устаревший ответ не озвучивается
+
+    /** false, если нет разрешения на микрофон или ключа Groq. */
+    fun startLive(): Boolean {
+        if (liveOn) return true
+        if (AiSettings(ctx).groqKey().isBlank()) {
+            messages.add(ChatLine(ChatRole.Assistant, "Для режима live нужен ключ Groq: «Настройки», раздел «ассистент»."))
+            return false
+        }
+        val l = LiveListener(
+            ctx, scope,
+            onSpeechStart = { speakEpoch++; Speaker.stop() },
+            onHearing = { liveHearing = it },
+            onUtterance = { file -> handleUtterance(file) }
+        )
+        if (!l.start()) return false
+        listener = l
+        liveOn = true
+        return true
+    }
+
+    fun stopLive() {
+        listener?.stop()
+        listener = null
+        liveOn = false
+        liveHearing = false
+        queuedLive = null
+        Speaker.stop()
+    }
+
+    private fun handleUtterance(file: File) {
+        scope.launch {
+            liveWorking = true
+            val r = Whisper.transcribe(ctx, file)
+            file.delete()
+            liveWorking = false
+            r.onSuccess { text -> if (!isNoise(text)) sendLive(text) }
+                .onFailure { e -> if (e is AiException) messages.add(ChatLine(ChatRole.Assistant, e.userMessage)) }
+        }
+    }
+
+    /** Whisper на шуме иногда выдаёт «субтитры» и подобное. Такое отбрасываем. */
+    private fun isNoise(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.length < 3) return true
+        return listOf("субтитр", "продолжение следует", "спасибо за просмотр", "подписывайтесь").any { t.contains(it) }
+    }
+
+    private fun sendLive(text: String) {
+        if (busy) queuedLive = (queuedLive?.let { "$it " } ?: "") + text else send(text, spoken = true)
+    }
+
     fun send(text: String, spoken: Boolean = false) {
         if (busy || text.isBlank()) return
         pending = null
@@ -389,9 +451,10 @@ class AssistantController(
         }
         history.add(JSONObject().put("role", "user").put("content", text))
         busy = true
+        val epoch = speakEpoch
         scope.launch {
             try {
-                loop(settings, spoken)
+                loop(settings, spoken, epoch)
             } catch (e: AiException) {
                 messages.add(ChatLine(ChatRole.Assistant, e.userMessage))
             } catch (e: Exception) {
@@ -400,11 +463,12 @@ class AssistantController(
                 busy = false
                 trimHistory()
                 onDataChanged()
+                queuedLive?.let { q -> queuedLive = null; send(q, spoken = true) }
             }
         }
     }
 
-    private suspend fun loop(settings: AiSettings, spoken: Boolean) {
+    private suspend fun loop(settings: AiSettings, spoken: Boolean, epoch: Int) {
         val provider = settings.provider()
         val tools = AssistantTools(ctx, repo)
         var step = 0
@@ -425,7 +489,7 @@ class AssistantController(
             if (r.toolCalls.isEmpty()) {
                 val text = (r.text ?: "").trim().ifBlank { if (tools.actions.isEmpty()) "Готово." else "Сделано." }
                 messages.add(ChatLine(ChatRole.Assistant, text, tools.actions.toList(), tools.changes))
-                if (spoken) Speaker.speak(ctx, text)
+                if (spoken && epoch == speakEpoch) Speaker.speak(ctx, text)
                 return
             }
             for (c in r.toolCalls) {
