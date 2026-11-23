@@ -176,7 +176,9 @@ class ItemRepository private constructor(private val ctx: Context) {
 
     // ---------- резервная копия ----------
 
-    @Synchronized fun exportJson(): String = snapshot().toString(2)
+    /** Копия данных; settings (если передан) кладётся в файл отдельным разделом. */
+    @Synchronized fun exportJson(settings: JSONObject? = null): String =
+        snapshot().apply { if (settings != null) put("settings", settings) }.toString(2)
 
     /** Проверяет файл копии, ничего не меняя. Возвращает число записей или null, если это не копия Jarvis. */
     fun previewImport(text: String): Int? = runCatching {

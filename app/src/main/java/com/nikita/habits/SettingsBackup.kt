@@ -1,0 +1,66 @@
+package com.nikita.habits
+
+import android.content.Context
+import org.json.JSONObject
+
+/**
+ * Настройки приложения для резервной копии: ассистент (нейросеть, имя, характер, озвучка) и карточка «Сегодня».
+ * Секретные значения (API-ключи, имена начинаются с key_) попадают в копию только по выбору пользователя.
+ */
+object SettingsBackup {
+    private val FILES = listOf("ai", "card")
+
+    private fun secret(key: String) = key.startsWith("key_")
+
+    fun export(ctx: Context, includeKeys: Boolean): JSONObject {
+        val root = JSONObject()
+        for (f in FILES) {
+            val o = JSONObject()
+            ctx.getSharedPreferences(f, Context.MODE_PRIVATE).all.forEach { (k, v) ->
+                if (v == null) return@forEach
+                if (!includeKeys && secret(k)) return@forEach
+                when (v) {
+                    is String, is Boolean, is Int, is Long -> o.put(k, v)
+                    is Float -> o.put(k, v.toDouble())
+                }
+            }
+            root.put(f, o)
+        }
+        return root
+    }
+
+    /** Применяет настройки из копии. Значения, которых в копии нет (например, ключи), остаются как были. Возвращает число применённых. */
+    fun restore(ctx: Context, settings: JSONObject?): Int {
+        if (settings == null) return 0
+        var n = 0
+        for (f in FILES) {
+            val o = settings.optJSONObject(f) ?: continue
+            val e = ctx.getSharedPreferences(f, Context.MODE_PRIVATE).edit()
+            for (k in o.keys()) {
+                when (val v = o.get(k)) {
+                    is String -> e.putString(k, v)
+                    is Boolean -> e.putBoolean(k, v)
+                    is Int -> e.putInt(k, v)
+                    is Long -> e.putLong(k, v)
+                    is Double -> e.putFloat(k, v.toFloat())
+                    else -> continue
+                }
+                n++
+            }
+            e.apply()
+        }
+        TodayCard.refresh(ctx)
+        return n
+    }
+
+    /** Есть ли в файле настройки и ключи: (настройки, ключи). */
+    fun info(text: String): Pair<Boolean, Boolean> = runCatching {
+        val s = JSONObject(text).optJSONObject("settings")
+        if (s == null) {
+            false to false
+        } else {
+            val keys = FILES.any { f -> s.optJSONObject(f)?.keys()?.asSequence()?.any { secret(it) } == true }
+            true to keys
+        }
+    }.getOrDefault(false to false)
+}
