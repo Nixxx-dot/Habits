@@ -816,6 +816,10 @@ private fun Item.summary(): String {
         ItemStatus.POSTPONED -> parts.add(if (type == ItemType.HABIT) "на паузе" else "отложено")
         else -> {}
     }
+    val rm = remindMin
+    if (rm == -1) parts.add("без напоминания")
+    else if (remindAt != null) parts.add("напом. в $remindAt")
+    else if (rm != null) parts.add(if (rm == 0) "напом. в начале" else "напом. за ${Reminders.leadText(rm)}")
     return parts.joinToString(" · ")
 }
 
@@ -2073,6 +2077,8 @@ fun ItemDialog(
     var interval by remember { mutableStateOf(initial?.intervalDays ?: 2) }
     var needsCheck by remember { mutableStateOf(initial?.needsCheck ?: (defaultType != ItemType.EVENT)) }
     var checkTouched by remember { mutableStateOf(false) }
+    var remindMin by remember { mutableStateOf(initial?.remindMin) }
+    var remindAt by remember { mutableStateOf(initial?.remindAt) }
 
     // событие должно быть привязано к дате или к дням недели, иначе оно нигде не появится
     val t0 = time
@@ -2184,6 +2190,51 @@ fun ItemDialog(
                     } else if (!endOk) {
                         Text("окончание должно быть позже начала", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
+                }
+
+                if (type != ItemType.GOAL) {
+                    Spacer(Modifier.height(16.dp))
+                    Text("напоминание", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Spacer(Modifier.height(6.dp))
+                    listOf(
+                        listOf<Pair<Int?, String>>(null to "обычное", -1 to "нет", 0 to "в начале", 5 to "за 5", 10 to "за 10"),
+                        listOf<Pair<Int?, String>>(15 to "за 15", 30 to "за 30", 60 to "за 1 ч", 120 to "за 2 ч", 1440 to "за 1 д")
+                    ).forEach { rowOptions ->
+                        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            rowOptions.forEach { (v, l) ->
+                                Chip(l, remindAt == null && remindMin == v, 10.sp) { remindMin = v; remindAt = null }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("или в точное время дня", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = {
+                                val cur = remindAt ?: time ?: "09:00"
+                                TimePickerDialog(
+                                    ctx, { _, h, m -> remindAt = String.format("%02d:%02d", h, m); remindMin = null },
+                                    cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
+                                ).show()
+                            },
+                            shape = RectangleShape,
+                            border = BorderStroke(1.dp, Color.White)
+                        ) { Text(remindAt ?: "не задано", fontFamily = Mono) }
+                        if (remindAt != null) TextButton(onClick = { remindAt = null }) { Text("убрать") }
+                    }
+                    val st = time
+                    val rm = remindMin
+                    Text(
+                        when {
+                            remindAt != null -> "напомнит в $remindAt в день дела"
+                            rm == -1 -> "напоминаний не будет"
+                            st == null -> "нет времени начала: напомнить можно только в точное время дня"
+                            rm == null -> if (needsCheck) "обычное: в момент начала" else "обычное: за 10 минут до начала"
+                            rm == 0 -> "в момент начала"
+                            else -> "за ${Reminders.leadText(rm)} до начала"
+                        },
+                        fontSize = 12.sp, color = Dim
+                    )
                 }
 
                 if (showDate) {
@@ -2336,6 +2387,8 @@ fun ItemDialog(
                             category = category.trim(),
                             priority = if (type == ItemType.TASK) priority else 0,
                             needsCheck = if (type == ItemType.GOAL) true else needsCheck,
+                            remindMin = if (type == ItemType.GOAL) null else remindMin,
+                            remindAt = if (type == ItemType.GOAL) null else remindAt,
                             durationMin = durationOut,
                             time = if (type == ItemType.GOAL) null else time,
                             date = when {

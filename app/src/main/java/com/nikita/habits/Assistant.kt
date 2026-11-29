@@ -158,6 +158,8 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
                 else -> emptySet()
             },
             intervalDays = interval,
+            remindMin = if (type == ItemType.GOAL || !has(a, "remind_before_min")) null else a.getInt("remind_before_min").coerceAtLeast(-1),
+            remindAt = if (type == ItemType.GOAL) null else time(a, "remind_at"),
             durationMin = if (type == ItemType.GOAL) null else duration,
             category = a.optString("category", "").trim(),
             priority = if (type == ItemType.TASK) a.optInt("priority", 0).coerceIn(0, 3) else 0,
@@ -186,6 +188,11 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
         if (has(a, "category")) x = x.copy(category = a.getString("category").trim())
         if (has(a, "priority") && x.type == ItemType.TASK) x = x.copy(priority = a.getInt("priority").coerceIn(0, 3))
         if (has(a, "needs_check")) x = x.copy(needsCheck = a.getBoolean("needs_check"))
+        if (has(a, "remind_before_min")) x = x.copy(remindMin = a.getInt("remind_before_min").coerceAtLeast(-1), remindAt = null)
+        if (a.has("remind_at")) {
+            val at = time(a, "remind_at")
+            x = x.copy(remindAt = at, remindMin = if (at != null) null else x.remindMin)
+        }
         val saved = repo.update(x, "ai") ?: return err("не удалось сохранить")
         Reminders.schedule(ctx, saved)
         note("Изменено: ${describe(saved)}")
@@ -323,6 +330,8 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
               "date":{"type":"string","description":"YYYY-MM-DD. Дата разового события или срок задачи"},
               "time":{"type":"string","description":"HH:mm, 24 часа"},
               "end_time":{"type":"string","description":"HH:mm, время окончания; длительность считается сама"},
+              "remind_before_min":{"type":"integer","description":"за сколько минут до начала напомнить; 0 в момент начала; -1 не напоминать"},
+              "remind_at":{"type":"string","description":"HH:mm: напомнить в это время дня, подходит делам без времени начала; пустая строка сбрасывает"},
               "duration_min":{"type":"integer","description":"длительность в минутах, если нет end_time"},
               "repeat_days":{"type":"array","items":{"type":"integer"},"description":"дни недели 1=пн..7=вс: постоянное событие или привычка по дням"},
               "interval_days":{"type":"integer","description":"привычка раз в N дней"},
@@ -553,6 +562,7 @@ ${ownerLine}Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPa
 У каждой записи есть признак needs_check. true: дело нужно сделать и отметить галочкой (турник, уборка, задачи, привычки). false: фиксированное дело, которое просто стоит в расписании и отмечать его не нужно (учёба, пары, встречи, события). Если хозяин не уточнил, для events ставь false, для остального true.
 Правила:
 - Время окончания передавай через end_time (HH:mm). Если хозяин называет длительность («на час»), посчитай end_time сам.
+- Напоминание по умолчанию приходит в момент начала (у фиксированных дел за 10 минут). Если хозяин просит напомнить заранее, используй remind_before_min (минуты до начала, -1 отключает), если в конкретное время дня, remind_at (HH:mm).
 - Относительные даты («завтра», «в пятницу», «через неделю») считай от текущей даты. В вызовы передавай даты как YYYY-MM-DD, время как HH:mm в 24-часовом формате.
 - Перед добавлением события со временем проверь день через get_schedule или find_free_slots. Если есть пересечение, сделай то, что просили, и коротко предупреди о нём.
 - Не переспрашивай и не проси подтверждений: любое действие хозяин отменяет кнопкой. Если не хватает данных, без которых действовать нельзя (какой день, во сколько), задай один короткий вопрос. Всё, что можно разумно предположить, предполагай сам.

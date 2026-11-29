@@ -36,6 +36,8 @@ data class Item(
     val durationMin: Int? = null,
     val intervalDays: Int? = null,         // привычка «каждые N дней», отсчёт от date (или от даты создания)
     val needsCheck: Boolean = true,        // true: нужно сделать и отметить; false: фиксированное дело, просто стоит в расписании
+    val remindMin: Int? = null,             // за сколько минут до начала напомнить: null обычное, -1 не напоминать, 0 в начале
+    val remindAt: String? = null,           // «HH:mm»: напомнить в это время дня (работает и без времени начала)
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
 ) {
@@ -118,6 +120,8 @@ fun Item.toJson(withDone: Boolean = true): JSONObject = JSONObject().apply {
     put("duration", durationMin ?: JSONObject.NULL)
     put("interval", intervalDays ?: JSONObject.NULL)
     put("check", needsCheck)
+    put("remind", remindMin ?: JSONObject.NULL)
+    put("remindAt", remindAt ?: JSONObject.NULL)
     put("created", createdAt)
     put("updated", updatedAt)
 }
@@ -146,6 +150,8 @@ fun itemFromJson(o: JSONObject): Item {
         intervalDays = if (o.isNull("interval")) null else o.getInt("interval"),
         // старые записи без признака: события считаем фиксированными, остальное с отметкой
         needsCheck = if (o.has("check")) o.getBoolean("check") else (t != ItemType.EVENT),
+        remindMin = if (o.isNull("remind")) null else o.getInt("remind"),
+        remindAt = str("remindAt"),
         createdAt = created,
         updatedAt = o.optLong("updated", created),
     )

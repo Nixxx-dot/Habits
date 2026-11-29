@@ -23,11 +23,29 @@ object Reminders {
 
     fun scheduleAll(ctx: Context, items: List<Item>) = items.forEach { schedule(ctx, it) }
 
+    /** За сколько минут до начала напоминать; для напоминания в точное время дня 0. */
+    fun leadMinutes(item: Item): Long {
+        val custom = item.remindMin
+        return when {
+            item.remindAt != null -> 0L
+            custom != null -> custom.toLong().coerceAtLeast(0)
+            item.needsCheck -> 0L
+            else -> LEAD_MIN
+        }
+    }
+
+    fun leadText(min: Int): String = when {
+        min % 1440 == 0 -> "${min / 1440} дн"
+        min % 60 == 0 -> "${min / 60} ч"
+        else -> "$min мин"
+    }
+
     /** Ближайший момент срабатывания; null, если напоминать не нужно. */
     private fun nextTrigger(item: Item): Long? {
-        val t = item.time ?: return null
-        val (hh, mm) = t.split(":").map { it.toInt() }
-        val lead = if (item.needsCheck) 0L else LEAD_MIN
+        if (item.remindMin == -1) return null
+        val base = item.remindAt ?: item.time ?: return null
+        val (hh, mm) = base.split(":").map { it.toInt() }
+        val lead = leadMinutes(item)
         val now = LocalDateTime.now()
         var day = LocalDate.now()
         repeat(366) {
@@ -103,11 +121,13 @@ class ReminderReceiver : BroadcastReceiver() {
             item.category.takeIf { it.isNotBlank() }?.let { "#$it" }
         ).joinToString(" · ")
         val body = listOf(details, item.note).filter { it.isNotBlank() }.joinToString("\n")
-        val title = if (item.needsCheck) item.title else "Скоро: ${item.title}"
-        val short = if (item.needsCheck) {
-            item.note.ifBlank { details.ifBlank { "Пора. Отметь, когда сделаешь." } }
-        } else {
-            "Через 10 минут · ${item.time ?: ""}"
+        val lead = Reminders.leadMinutes(item)
+        val early = lead > 0 && item.remindAt == null
+        val title = if (early) "Скоро: ${item.title}" else item.title
+        val short = when {
+            early -> "Через ${Reminders.leadText(lead.toInt())} · ${item.time ?: ""}"
+            item.needsCheck -> item.note.ifBlank { details.ifBlank { "Пора. Отметь, когда сделаешь." } }
+            else -> "Напоминание · ${item.time ?: ""}".trim()
         }
 
         val b = Notification.Builder(ctx, Reminders.CHANNEL)
