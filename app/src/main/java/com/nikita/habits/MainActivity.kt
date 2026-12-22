@@ -1,5 +1,7 @@
 package com.nikita.habits
 
+import android.os.Handler
+import android.os.Looper
 import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -74,6 +76,9 @@ class MainActivity : ComponentActivity() {
 
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+
+    override fun onStart() { super.onStart(); Speaker.appVisible = true }
+    override fun onStop() { super.onStop(); Speaker.appVisible = false }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -665,6 +670,8 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
         Spacer(Modifier.height(20.dp))
         key(restoreTick) {
             AssistantSettingsSection(ctx)
+            Spacer(Modifier.height(24.dp))
+            ModeSettingsSection(ctx)
             Spacer(Modifier.height(24.dp))
             VoiceSettingsSection(ctx)
             Spacer(Modifier.height(24.dp))
@@ -1811,10 +1818,20 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
 
     Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(8.dp))
-        Text(
-            greeting + if (name.isNotBlank()) ", $name" else "",
-            fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp
-        )
+        var mode by remember { mutableStateOf(Modes.selected(ctx)) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Text(
+                greeting + if (name.isNotBlank()) ", $name" else "",
+                fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp,
+                modifier = Modifier.weight(1f)
+            )
+            SmallButton(mode.short) {
+                val next = Modes.next(mode)
+                mode = next
+                Modes.set(ctx, next)
+                toast("Режим: " + next.label.lowercase())
+            }
+        }
         if (a.messages.isEmpty()) {
             Text("С чего начнём?", fontSize = 26.sp, color = Dim, letterSpacing = (-1).sp)
         }
@@ -2005,6 +2022,7 @@ fun VoiceSettingsSection(ctx: Context) {
             shape = RectangleShape,
             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
         ) { Text("Проверить голос") }
+        VoiceTuning(ctx)
     }
 }
 
@@ -2023,6 +2041,95 @@ fun CardSettingsSection(ctx: Context) {
         }
         Switch(checked = on, onCheckedChange = { on = it; TodayCard.setEnabled(ctx, it) })
     }
+}
+
+// ---------- режим работы и настройка озвучки ----------
+
+@Composable
+private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp)
+            Text(subtitle, fontSize = 12.sp, color = Dim)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun TimeButton(label: String, value: String, onPick: (String) -> Unit) {
+    val ctx = LocalContext.current
+    OutlinedButton(
+        onClick = {
+            TimePickerDialog(
+                ctx, { _, h, m -> onPick(String.format("%02d:%02d", h, m)) },
+                value.substring(0, 2).toInt(), value.substring(3, 5).toInt(), true
+            ).show()
+        },
+        shape = RectangleShape,
+        border = BorderStroke(1.dp, Color.White)
+    ) { Text("$label $value", fontFamily = Mono) }
+}
+
+@Composable
+fun ModeSettingsSection(ctx: Context) {
+    val settings = remember { AiSettings(ctx) }
+    var mode by remember { mutableStateOf(Modes.selected(ctx)) }
+    var dnd by remember { mutableStateOf(Modes.respectDnd(ctx)) }
+    var night by remember { mutableStateOf(Modes.quietHoursOn(ctx)) }
+    var from by remember { mutableStateOf(Modes.quietFrom(ctx)) }
+    var to by remember { mutableStateOf(Modes.quietTo(ctx)) }
+    var phones by remember { mutableStateOf(settings.headphonesOnly) }
+
+    Text("режим работы", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Mode.values().forEach { m -> Chip(m.label, mode == m, 11.sp) { mode = m; Modes.set(ctx, m) } }
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(mode.description, fontSize = 12.sp, color = Dim)
+    Spacer(Modifier.height(6.dp))
+    SwitchRow("Уважать «Не беспокоить»", "Пока он включён в системе, режим всегда тихий", dnd) { dnd = it; Modes.setRespectDnd(ctx, it) }
+    SwitchRow("Ночью тихо", "В выбранные часы режим тихий", night) { night = it; Modes.setQuietHoursOn(ctx, it) }
+    if (night) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TimeButton("с", from) { from = it; Modes.setQuietFrom(ctx, it) }
+            TimeButton("до", to) { to = it; Modes.setQuietTo(ctx, it) }
+        }
+    }
+    SwitchRow("Сам говорю только в наушниках", "Напоминания вслух не прозвучат из динамика на людях", phones) { phones = it; settings.headphonesOnly = it }
+}
+
+@Composable
+fun VoiceTuning(ctx: Context) {
+    val s = remember { AiSettings(ctx) }
+    var vol by remember { mutableFloatStateOf(s.ttsVolume) }
+    var rate by remember { mutableFloatStateOf(s.ttsRate) }
+    var duck by remember { mutableStateOf(s.ttsDuck) }
+
+    Spacer(Modifier.height(14.dp))
+    Text("громкость озвучки", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Slider(value = vol, onValueChange = { vol = it; s.ttsVolume = it }, valueRange = 0.2f..1f)
+    Text("скорость речи", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Slider(value = rate, onValueChange = { rate = it; s.ttsRate = it }, valueRange = 0.7f..1.5f)
+    Text("музыка и видео во время озвучки", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Chip("приглушать", duck, 11.sp) { duck = true; s.ttsDuck = true }
+        Chip("пауза", !duck, 11.sp) { duck = false; s.ttsDuck = false }
+    }
+    Spacer(Modifier.height(10.dp))
+    Button(
+        onClick = {
+            Toast.makeText(ctx, "Сверни приложение, включи музыку: фраза прозвучит через 10 секунд", Toast.LENGTH_LONG).show()
+            Handler(Looper.getMainLooper()).postDelayed(
+                { Speaker.speak(ctx, "Проверка звука. Музыка должна стать тише, а голос звучать в наушниках.") },
+                10_000
+            )
+        },
+        shape = RectangleShape,
+        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+    ) { Text("Проверить через 10 секунд") }
 }
 
 // ---------- редактор: все типы, периодичность, приоритет, длительность, категория, быстрые действия ----------

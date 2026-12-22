@@ -15,6 +15,7 @@ import java.time.ZoneId
 
 object Reminders {
     const val CHANNEL = "habits"
+    const val QUIET_CHANNEL = "habits_quiet"
     const val ACTION_DONE = "com.nikita.habits.action.DONE"
     const val ACTION_TOMORROW = "com.nikita.habits.action.TOMORROW"
     const val ACTION_PREV = "com.nikita.habits.action.PREV"
@@ -112,6 +113,11 @@ class ReminderReceiver : BroadcastReceiver() {
         nm.createNotificationChannel(
             NotificationChannel(Reminders.CHANNEL, "Напоминания", NotificationManager.IMPORTANCE_HIGH)
         )
+        nm.createNotificationChannel(
+            NotificationChannel(Reminders.QUIET_CHANNEL, "Напоминания без звука", NotificationManager.IMPORTANCE_LOW)
+        )
+        // в тихом режиме (в том числе по «Не беспокоить» и ночью) уведомление приходит без звука и вибрации
+        val channel = if (Modes.effective(ctx) == Mode.QUIET) Reminders.QUIET_CHANNEL else Reminders.CHANNEL
         val open = PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
@@ -130,7 +136,7 @@ class ReminderReceiver : BroadcastReceiver() {
             else -> "Напоминание · ${item.time ?: ""}".trim()
         }
 
-        val b = Notification.Builder(ctx, Reminders.CHANNEL)
+        val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(short)
@@ -148,6 +154,13 @@ class ReminderReceiver : BroadcastReceiver() {
         }
         b.addAction(notifAction("Открыть", open))
         nm.notify(item.id.hashCode(), b.build())
+        // в фоновом режиме озвучиваем сами (в наушниках, по настройке)
+        Speaker.say(
+            ctx,
+            if (early) "Скоро: ${item.title}. Через ${Reminders.leadText(lead.toInt())}."
+            else item.title + (if (item.needsCheck) ". Пора." else "."),
+            SpeechPriority.IMPORTANT, proactive = true
+        )
     }
 }
 

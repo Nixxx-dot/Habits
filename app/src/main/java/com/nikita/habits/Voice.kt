@@ -1,5 +1,18 @@
 package com.nikita.habits
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Bundle
+import android.os.IBinder
+import android.speech.tts.UtteranceProgressListener
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -126,74 +139,226 @@ object Whisper {
     }
 }
 
+/** Приоритет фразы в очереди озвучки. */
+enum class SpeechPriority { REPLY, IMPORTANT, NORMAL }
+
+private class Utterance(val text: String, val priority: SpeechPriority, val expiresAt: Long)
+
 /**
- * Озвучка через системный Android TTS. Подходит любой установленный движок:
- * Silero (RuVoice), Piper, встроенный. Какой использовать, выбирается в настройках.
+ * Озвучка через системный Android TTS (Silero/RuVoice, Piper, встроенный).
+ * Слой берёт на себя очередь по приоритетам, аудиофокус (музыка приглушается или ставится на паузу),
+ * громкость и скорость, правило «сообщения сами, только в наушниках» и работу из фона через короткую службу.
  */
 object Speaker {
     private val main = Handler(Looper.getMainLooper())
+    private var app: Context? = null
     private var tts: TextToSpeech? = null
     private var ready = false
     private var wanted: String? = null      // выбранный движок, null: системный по умолчанию
     private var fellBack = false
-    private var queued: String? = null
+    private val queue = ArrayDeque<Utterance>()
+    @Volatile private var current: Utterance? = null
+    private var currentId: String? = null
+    private var counter = 0
+    private var focus: AudioFocusRequest? = null
+    private var serviceUp = false
 
-    fun speak(ctx: Context, text: String) {
-        val s = AiSettings(ctx)
+    /** Выставляется из MainActivity: пока приложение на экране, фоновая служба не нужна. */
+    @Volatile var appVisible = false
+
+    private val attrs: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    /** Ответ на реплику хозяина: идёт сразу и перебивает остальное. */
+    fun speak(ctx: Context, text: String) = say(ctx, text, SpeechPriority.REPLY, proactive = false)
+
+    /**
+     * Фраза в очередь. proactive = true для сообщений, которые Jarvis говорит сам:
+     * они проходят только в фоновом режиме и (по настройке) только в наушниках.
+     */
+    fun say(ctx: Context, text: String, priority: SpeechPriority = SpeechPriority.NORMAL, proactive: Boolean = true, ttlMs: Long = 5 * 60_000L) {
+        val a = ctx.applicationContext
+        app = a
+        val s = AiSettings(a)
         if (!s.ttsEnabled) return
+        if (proactive) {
+            if (!Modes.canSpeakProactively(a)) return
+            if (s.headphonesOnly && !headphonesConnected(a)) return
+        }
         val clean = clean(text)
         if (clean.isBlank()) return
-        val want = s.ttsEngine.ifBlank { null }
-        if (tts == null || want != wanted) {
-            shutdown()
-            wanted = want
-            fellBack = false
-            queued = clean
-            create(ctx.applicationContext, want)
-        } else if (ready) {
-            say(clean)
-        } else {
-            queued = clean
+        val u = Utterance(clean, priority, System.currentTimeMillis() + ttlMs)
+        main.post { enqueue(a, u) }
+    }
+
+    /** Замолкает сразу и очищает очередь. */
+    fun stop() {
+        main.post {
+            queue.clear()
+            currentId = null
+            current = null
+            tts?.stop()
+            finishAll()
         }
     }
 
-    fun stop() { tts?.stop() }
+    fun isSpeaking(): Boolean = current != null || tts?.isSpeaking == true
 
-    fun isSpeaking(): Boolean = tts?.isSpeaking == true
-
-    private fun create(app: Context, pkg: String?) {
-        tts = TextToSpeech(app, TextToSpeech.OnInitListener { status -> main.post { onInit(app, status) } }, pkg)
+    /** Подключены ли наушники: проводные, Bluetooth или USB. */
+    fun headphonesConnected(ctx: Context): Boolean {
+        val am = ctx.getSystemService(AudioManager::class.java)
+        return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            when (it.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET -> true
+                else -> Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+        }
     }
 
-    private fun onInit(app: Context, status: Int) {
+    // ---------- очередь ----------
+
+    private fun enqueue(a: Context, u: Utterance) {
+        if (u.priority == SpeechPriority.REPLY) {
+            queue.clear()
+            currentId = null
+            current = null
+            tts?.stop()
+        }
+        if (queue.any { it.text == u.text }) return
+        val idx = queue.indexOfFirst { it.priority.ordinal > u.priority.ordinal }
+        if (idx < 0) queue.addLast(u) else queue.add(idx, u)
+        while (queue.size > 8) queue.removeLast()
+        ensureEngine(a)
+    }
+
+    private fun ensureEngine(a: Context) {
+        val want = AiSettings(a).ttsEngine.ifBlank { null }
+        if (tts != null && want != wanted) shutdown()
+        if (tts == null) {
+            wanted = want
+            fellBack = false
+            create(a, want)
+        } else if (ready) {
+            pump()
+        }
+    }
+
+    private fun pump() {
+        val a = app ?: return
+        val t = tts ?: return
+        if (!ready || current != null) return
+        val now = System.currentTimeMillis()
+        var next = queue.removeFirstOrNull()
+        while (next != null && next.expiresAt < now) next = queue.removeFirstOrNull()
+        if (next == null) {
+            finishAll()
+            return
+        }
+        if (focus == null && !requestFocus(a) && next.priority != SpeechPriority.REPLY) {
+            pump()      // фокус занят (звонок): пропускаем неважное и пробуем следующее
+            return
+        }
+        if (!appVisible) startService(a)
+        val s = AiSettings(a)
+        t.setSpeechRate(s.ttsRate.coerceIn(0.5f, 2f))
+        current = next
+        val id = "habits-${++counter}"
+        currentId = id
+        val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, s.ttsVolume.coerceIn(0.1f, 1f)) }
+        t.speak(next.text, TextToSpeech.QUEUE_FLUSH, params, id)
+    }
+
+    private fun finished(id: String?) {
+        if (id != currentId) return
+        current = null
+        currentId = null
+        pump()
+    }
+
+    private fun finishAll() {
+        abandonFocus()
+        stopService()
+    }
+
+    // ---------- аудиофокус и служба ----------
+
+    private fun requestFocus(a: Context): Boolean {
+        val am = a.getSystemService(AudioManager::class.java)
+        val gain = if (AiSettings(a).ttsDuck) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        val req = AudioFocusRequest.Builder(gain)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener { change ->
+                // звонок или другое важное аудио: замолкаем
+                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stop()
+            }
+            .build()
+        focus = req
+        return am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonFocus() {
+        val f = focus ?: return
+        app?.getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(f)
+        focus = null
+    }
+
+    private fun startService(a: Context) {
+        if (serviceUp) return
+        serviceUp = runCatching { a.startForegroundService(Intent(a, SpeakService::class.java)) }.isSuccess
+    }
+
+    private fun stopService() {
+        val a = app ?: return
+        if (!serviceUp) return
+        runCatching { a.stopService(Intent(a, SpeakService::class.java)) }
+        serviceUp = false
+    }
+
+    // ---------- движок ----------
+
+    private val listener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {}
+        override fun onDone(utteranceId: String?) { main.post { finished(utteranceId) } }
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onError(utteranceId: String?) { main.post { finished(utteranceId) } }
+        override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { finished(utteranceId) } }
+    }
+
+    private fun create(a: Context, pkg: String?) {
+        tts = TextToSpeech(a, TextToSpeech.OnInitListener { status -> main.post { onInit(a, status) } }, pkg)
+    }
+
+    private fun onInit(a: Context, status: Int) {
         val t = tts ?: return
         if (status != TextToSpeech.SUCCESS) {
             if (wanted != null && !fellBack) {
-                // выбранный движок не запустился, пробуем системный
+                // выбранный движок не запустился, пробуем системный; очередь сохраняется
                 fellBack = true
-                val q = queued
                 t.shutdown()
                 tts = null
-                create(app, null)
-                queued = q
-                toast(app, "Выбранный голос не запустился, использую системный")
+                create(a, null)
+                toast(a, "Выбранный голос не запустился, использую системный")
             } else {
-                toast(app, "Озвучка недоступна")
+                queue.clear()
+                toast(a, "Озвучка недоступна")
             }
             return
         }
         val r = t.setLanguage(Locale("ru"))
         if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-            toast(app, "У этого движка нет русского голоса")
+            queue.clear()
+            toast(a, "У этого движка нет русского голоса")
             return
         }
+        t.setAudioAttributes(attrs)
+        t.setOnUtteranceProgressListener(listener)
         ready = true
-        queued?.let { say(it) }
-        queued = null
-    }
-
-    private fun say(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "habits")
+        pump()
     }
 
     private fun shutdown() {
@@ -201,10 +366,12 @@ object Speaker {
         tts?.shutdown()
         tts = null
         ready = false
+        current = null
+        currentId = null
     }
 
-    private fun toast(app: Context, s: String) {
-        Toast.makeText(app, s, Toast.LENGTH_LONG).show()
+    private fun toast(a: Context, s: String) {
+        Toast.makeText(a, s, Toast.LENGTH_LONG).show()
     }
 
     private fun clean(t: String): String =
@@ -225,6 +392,32 @@ object Speaker {
             }
         })
     }
+}
+
+/**
+ * Короткая служба переднего плана: пока Jarvis говорит из фона, процесс не усыпляют.
+ * Запускается и останавливается слоем Speaker. На всякий случай сама выключается через две минуты.
+ */
+class SpeakService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("speak", "Озвучка", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, "speak")
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Говорю…")
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1002, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(1002, n)
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ stopSelf() }, 120_000)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
 }
 
 /**

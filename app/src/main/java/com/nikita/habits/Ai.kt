@@ -137,6 +137,24 @@ class AiSettings(ctx: Context) {
 
     fun personaText(): String = persona.ifBlank { Personas.BUTLER }
 
+    var ttsVolume: Float
+        get() = p.getFloat("tts_volume", 1.0f)
+        set(v) { p.edit().putFloat("tts_volume", v).apply() }
+
+    var ttsRate: Float
+        get() = p.getFloat("tts_rate", 1.0f)
+        set(v) { p.edit().putFloat("tts_rate", v).apply() }
+
+    /** true: музыка при озвучке приглушается, false: ставится на паузу. */
+    var ttsDuck: Boolean
+        get() = p.getBoolean("tts_duck", true)
+        set(v) { p.edit().putBoolean("tts_duck", v).apply() }
+
+    /** Сообщения, которые Jarvis говорит сам, только в наушниках. */
+    var headphonesOnly: Boolean
+        get() = p.getBoolean("proactive_headphones_only", true)
+        set(v) { p.edit().putBoolean("proactive_headphones_only", v).apply() }
+
     var ttsEnabled: Boolean
         get() = p.getBoolean("tts_on", true)
         set(v) { p.edit().putBoolean("tts_on", v).apply() }
