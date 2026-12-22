@@ -48,6 +48,7 @@ object TodayWidget {
             ctx, 0, Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        v.setOnClickPendingIntent(R.id.w_voice, VoiceRequest.pendingIntent(ctx))
         v.setOnClickPendingIntent(R.id.w_root, open)
         return v
     }

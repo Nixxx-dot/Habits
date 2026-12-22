@@ -77,11 +77,13 @@ class MainActivity : ComponentActivity() {
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); VoiceRequest.check(intent) }
     override fun onStart() { super.onStart(); Speaker.appVisible = true }
     override fun onStop() { super.onStop(); Speaker.appVisible = false }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) VoiceRequest.check(intent)
 
         // Все обычные (runtime) разрешения запрашиваем сразу, для удобства тестирования.
         val wanted = buildList {
@@ -101,6 +103,7 @@ class MainActivity : ComponentActivity() {
         val repo = ItemRepository.get(this)
         Reminders.scheduleAll(this, repo.all())
         TodayCard.refresh(this)
+        Brief.schedule(this)
         setContent {
             Theme {
                 var splash by rememberSaveable { mutableStateOf(true) }
@@ -1807,6 +1810,9 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
         }
     }
 
+    LaunchedEffect(VoiceRequest.pending) {
+        if (VoiceRequest.pending) { VoiceRequest.pending = false; if (!a.liveOn) toggleLive() }
+    }
     val status = when {
         recording -> "● слушаю… нажми ещё раз, чтобы отправить"
         transcribing || a.liveWorking -> "распознаю…"

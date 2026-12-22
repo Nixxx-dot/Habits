@@ -152,7 +152,6 @@ class ReminderReceiver : BroadcastReceiver() {
         if (item.needsCheck && oneOff) {
             b.addAction(notifAction("Завтра", Reminders.actionIntent(ctx, Reminders.ACTION_TOMORROW, item.id)))
         }
-        b.addAction(notifAction("Открыть", open))
         nm.notify(item.id.hashCode(), b.build())
         // в фоновом режиме озвучиваем сами (в наушниках, по настройке)
         Speaker.say(
@@ -191,5 +190,6 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Reminders.scheduleAll(ctx, ItemRepository.get(ctx).all())
         TodayCard.refresh(ctx)
+        Brief.schedule(ctx)
     }
 }
