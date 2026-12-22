@@ -152,6 +152,7 @@ class ReminderReceiver : BroadcastReceiver() {
         if (item.needsCheck && oneOff) {
             b.addAction(notifAction("Завтра", Reminders.actionIntent(ctx, Reminders.ACTION_TOMORROW, item.id)))
         }
+        b.addAction(notifAction("Голосом в Jarvis", VoiceRequest.pendingIntent(ctx)))
         nm.notify(item.id.hashCode(), b.build())
         // в фоновом режиме озвучиваем сами (в наушниках, по настройке)
         Speaker.say(

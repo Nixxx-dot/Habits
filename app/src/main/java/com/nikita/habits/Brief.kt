@@ -15,8 +15,8 @@ import java.time.ZoneId
 
 object Brief {
     fun schedule(ctx: Context) {
-        set(ctx, "morning", LocalTime.of(7, 30))
-        set(ctx, "evening", LocalTime.of(21, 30))
+        set(ctx, "morning", GigaPrefs.briefTime(ctx, "morning"))
+        set(ctx, "evening", GigaPrefs.briefTime(ctx, "evening"))
     }
 
     private fun set(ctx: Context, kind: String, time: LocalTime) {
@@ -27,7 +27,12 @@ object Brief {
             Intent(ctx, BriefReceiver::class.java).putExtra("kind", kind),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        ctx.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        if (!GigaPrefs.briefEnabled(ctx, kind)) {
+            am.cancel(p)
+            return
+        }
+        am.setAndAllowWhileIdle(
             AlarmManager.RTC_WAKEUP, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), p
         )
     }
@@ -47,7 +52,11 @@ object Brief {
         if (plan.isEmpty()) lines.add("Дел нет")
         plan.take(5).forEach { lines.add(((it.time ?: "") + " " + it.title).trim()) }
         if (plan.size > 5) lines.add("и ещё ${plan.size - 5}")
-        freeGaps(plan).maxByOrNull { it.to - it.from }?.let {
+        freeGaps(plan).mapNotNull { gap ->
+            val now = LocalTime.now()
+            val from = if (morning) maxOf(gap.from, now.hour * 60 + now.minute) else gap.from
+            if (gap.to - from >= 30) Gap(from, gap.to) else null
+        }.maxByOrNull { it.to - it.from }?.let {
             lines.add("Свободно ${minToHhmm(it.from)}–${minToHhmm(it.to)}")
         }
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -71,7 +80,9 @@ object Brief {
 
 class BriefReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        Brief.show(ctx, intent.getStringExtra("kind") ?: return)
+        val kind = intent.getStringExtra("kind") ?: return
+        if (kind != "morning" && kind != "evening") return
         Brief.schedule(ctx)
+        if (GigaPrefs.briefEnabled(ctx, kind)) Brief.show(ctx, kind)
     }
 }

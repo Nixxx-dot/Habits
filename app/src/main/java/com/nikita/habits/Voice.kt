@@ -265,6 +265,7 @@ object Speaker {
         if (!appVisible) startService(a)
         val s = AiSettings(a)
         t.setSpeechRate(s.ttsRate.coerceIn(0.5f, 2f))
+        t.setPitch(GigaPrefs.pitch(a))
         current = next
         val id = "habits-${++counter}"
         currentId = id

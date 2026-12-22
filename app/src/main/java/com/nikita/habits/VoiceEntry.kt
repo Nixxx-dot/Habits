@@ -37,3 +37,22 @@ class JarvisTile : TileService() {
         else startActivityAndCollapse(VoiceRequest.intent(this))
     }
 }
+
+object AddRequest {
+    private const val ACTION = "com.nikita.habits.action.WIDGET_ADD"
+    var pending by mutableStateOf(false)
+
+    fun check(intent: Intent?) {
+        if (intent != null && intent.action == ACTION) {
+            intent.action = null
+            pending = true
+        }
+    }
+
+    fun pendingIntent(ctx: Context): PendingIntent = PendingIntent.getActivity(
+        ctx, 78, Intent(ctx, MainActivity::class.java)
+            .setAction(ACTION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+}

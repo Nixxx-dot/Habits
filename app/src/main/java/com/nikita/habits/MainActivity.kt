@@ -77,13 +77,14 @@ class MainActivity : ComponentActivity() {
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); VoiceRequest.check(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); VoiceRequest.check(intent); AddRequest.check(intent) }
     override fun onStart() { super.onStart(); Speaker.appVisible = true }
     override fun onStop() { super.onStop(); Speaker.appVisible = false }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) VoiceRequest.check(intent)
+        if (savedInstanceState == null) AddRequest.check(intent)
 
         // Все обычные (runtime) разрешения запрашиваем сразу, для удобства тестирования.
         val wanted = buildList {
@@ -118,10 +119,6 @@ class MainActivity : ComponentActivity() {
 
 // ---------- тема: только чёрное, белое и серое ----------
 
-private val Dim = Color(0xFF8A8A8A)
-private val Line = Color(0xFF3A3A3A)
-private val Mono = FontFamily.Monospace
-private val Square = RoundedCornerShape(0.dp)
 
 private val Scheme = darkColorScheme(
     primary = Color.White, onPrimary = Color.Black,
@@ -219,6 +216,23 @@ fun App(repo: ItemRepository) {
 
     fun refresh() { items = repo.all() }
     val inboxCount = items.count { it.inInbox }
+    LaunchedEffect(VoiceRequest.pending) {
+        if (VoiceRequest.pending) {
+            screen = Screen.Today
+            showEditor = false
+            if (drawer.isOpen) drawer.close()
+        }
+    }
+    LaunchedEffect(AddRequest.pending) {
+        if (AddRequest.pending) {
+            AddRequest.pending = false
+            screen = Screen.Today
+            editing = null
+            newType = ItemType.TASK
+            newDate = LocalDate.now().toString()
+            showEditor = true
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
 
     /** Отменяет последнее действие из журнала и приводит напоминания в порядок. */
@@ -1851,6 +1865,7 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
 
         if (status != null) {
             Text(status, fontFamily = Mono, fontSize = 12.sp, color = Dim, modifier = Modifier.padding(vertical = 4.dp))
+            GigaVoiceWave(recording || a.liveHearing)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -2035,6 +2050,7 @@ fun VoiceSettingsSection(ctx: Context) {
 @Composable
 fun CardSettingsSection(ctx: Context) {
     var on by remember { mutableStateOf(TodayCard.isEnabled(ctx)) }
+    GigaBriefSettings(ctx)
     Text("уведомления", fontFamily = Mono, fontSize = 11.sp, color = Dim)
     Spacer(Modifier.height(6.dp))
     Row(
@@ -2118,6 +2134,7 @@ fun VoiceTuning(ctx: Context) {
     Slider(value = vol, onValueChange = { vol = it; s.ttsVolume = it }, valueRange = 0.2f..1f)
     Text("скорость речи", fontFamily = Mono, fontSize = 11.sp, color = Dim)
     Slider(value = rate, onValueChange = { rate = it; s.ttsRate = it }, valueRange = 0.7f..1.5f)
+    GigaPitchSettings(ctx)
     Text("музыка и видео во время озвучки", fontFamily = Mono, fontSize = 11.sp, color = Dim)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
