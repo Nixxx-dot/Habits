@@ -13,15 +13,6 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
-/** Дела на сегодня, которые ещё актуальны (используется и виджетом). */
-fun relevantToday(all: List<Item>): List<Item> {
-    val today = LocalDate.now()
-    val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
-    return itemsOnDay(all, today, today)
-        .filter { x -> if (x.needsCheck) !x.isDone(today) else (x.endMin() ?: Int.MAX_VALUE) > nowMin }
-        .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
-}
-
 object TodayCard {
     private const val CHANNEL = "today_card"
     private const val ID = 424242
@@ -47,23 +38,21 @@ object TodayCard {
         val all = ItemRepository.get(ctx).all()
         val today = LocalDate.now()
         val now = LocalTime.now().let { it.hour * 60 + it.minute }
-        val day = itemsOnDay(all, today, today)
-        val timed = day.filter { it.startMin() != null }.sortedBy { it.startMin() }
-        val current = timed.lastOrNull { it.startMin()!! <= now && it.endMin()!! > now }
-        val shown = current ?: timed.lastOrNull { it.startMin()!! <= now }
-            ?: day.firstOrNull { it.startMin() == null && it.needsCheck && !it.isDone(today) }
-        val next = timed.firstOrNull { it.startMin()!! > now }
+        val timed = dayEntries(all, today, today).filter { it.start != null }
+        val current = timed.lastOrNull { it.activeAt(now) }
+        val shown = current ?: timed.lastOrNull { it.start!! <= now }
+        val next = timed.firstOrNull { it.start!! > now }
 
         val v = RemoteViews(ctx.packageName, R.layout.card_today)
-        val label = if (current != null) "СЕЙЧАС" else if (shown?.time != null) "БЫЛО" else "СЕГОДНЯ"
-        v.setTextViewText(R.id.c_time, listOfNotNull(label, shown?.time).joinToString(" · "))
-        v.setTextViewText(R.id.c_title, shown?.title ?: if (next != null) "Свободно" else "На сегодня всё")
-        v.setTextViewText(R.id.c_next, next?.let { "дальше ${it.time} ${it.title}" } ?: "")
-        if (shown != null && shown.needsCheck) {
-            val done = shown.isDone(today)
+        val label = if (current != null) "СЕЙЧАС" else if (shown != null) "БЫЛО" else "СЕГОДНЯ"
+        v.setTextViewText(R.id.c_time, listOfNotNull(label, shown?.timeLabel).joinToString(" · "))
+        v.setTextViewText(R.id.c_title, shown?.item?.title ?: if (next != null) "Свободно" else "На сегодня всё")
+        v.setTextViewText(R.id.c_next, next?.let { "дальше ${it.timeLabel} ${it.item.title}" } ?: "")
+        if (shown != null && shown.item.needsCheck) {
+            val done = shown.done
             v.setViewVisibility(R.id.c_check, View.VISIBLE)
             v.setTextViewText(R.id.c_check, if (done) "■" else "□")
-            if (!done) v.setOnClickPendingIntent(R.id.c_check, Reminders.actionIntent(ctx, Reminders.ACTION_DONE, shown.id))
+            if (!done) v.setOnClickPendingIntent(R.id.c_check, Reminders.actionIntent(ctx, Reminders.ACTION_DONE, shown.item.id, shown.origin))
         } else {
             v.setViewVisibility(R.id.c_check, View.GONE)
         }
@@ -87,9 +76,9 @@ object TodayCard {
         )
 
         // обновить в начале или конце ближайшего дела, иначе после полуночи
-        val edge = timed.flatMap { listOf(it.startMin()!!, it.endMin()!!) }
+        val edge = timed.flatMap { listOf(it.start!!, it.end!!) }
             .filter { it > now && it < 1440 }.minOrNull()
-        val at = if (edge != null) today.atTime(edge / 60, edge % 60) else today.plusDays(1).atTime(0, 1)
+        val at = if (edge != null) today.atTime(edge / 60, edge % 60) else today.plusDays(1).atStartOfDay()
         ctx.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
             AlarmManager.RTC, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
             Reminders.actionIntent(ctx, Reminders.ACTION_PREV, "-")

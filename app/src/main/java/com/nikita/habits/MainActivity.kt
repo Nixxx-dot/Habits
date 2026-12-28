@@ -152,14 +152,15 @@ enum class Screen(val label: String) {
 
 // ---------- помощники ----------
 
-private fun toMin(t: String) = t.substring(0, 2).toInt() * 60 + t.substring(3, 5).toInt()
-
-private fun nextUp(todays: List<Item>): Item? {
-    val now = LocalTime.now().let { it.hour * 60 + it.minute }
-    val pending = todays.filter {
-        it.time != null && (if (it.needsCheck) !it.isDone() else (it.endMin() ?: 0) > now)
-    }.sortedBy { toMin(it.time!!) }
-    return pending.firstOrNull { toMin(it.time!!) >= now } ?: pending.firstOrNull()
+@Composable
+private fun plannerClock(): java.time.LocalDateTime {
+    val clock by produceState(java.time.LocalDateTime.now(), LocalLifecycleOwner.current) {
+        while (true) {
+            value = java.time.LocalDateTime.now()
+            delay(60000L - System.currentTimeMillis() % 60000L)
+        }
+    }
+    return clock
 }
 
 /** Серия дней, в которые выполнено всё запланированное. Пустые дни пропускаются. */
@@ -323,7 +324,7 @@ fun App(repo: ItemRepository) {
             when (screen) {
                 Screen.Today -> TodayScreen(
                     items, tick, ctx, pad, assistant,
-                    onToggle = { x -> repo.setDone(x.id, LocalDate.now(), !x.isDone()); refresh() },
+                    onToggle = { e -> repo.setDone(e.item.id, e.origin, !e.done); refresh() },
                     onEdit = { editing = it; showEditor = true }
                 )
                 Screen.Base -> ScheduleScreen(
@@ -464,16 +465,19 @@ fun WeekDots(days: List<Boolean>) {
 @Composable
 fun TodayScreen(
     items: List<Item>, tick: Int, ctx: Context, pad: PaddingValues, assistant: AssistantController,
-    onToggle: (Item) -> Unit, onEdit: (Item) -> Unit
+    onToggle: (DayEntry) -> Unit, onEdit: (Item) -> Unit
 ) {
-    val today = LocalDate.now()
-    // по времени; записи без времени в конце
-    val todays = items.filter { it.onToday(today) }
-        .sortedWith(compareBy<Item>({ it.time == null }, { it.time }, { -it.priority }))
-    val checkable = todays.filter { it.needsCheck }
-    val done = checkable.count { it.isDone() }
-    val next = nextUp(todays)
-    val date = remember { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
+    val clock = plannerClock()
+    val today = clock.toLocalDate()
+    val now = clock.hour * 60 + clock.minute
+    val todays = dayEntries(items, today).filter { !it.continued || it.activeAt(now) || (it.item.needsCheck && !it.done) }
+    val checkable = todays.filter { !it.continued && it.item.needsCheck }
+    val done = checkable.count { it.done }
+    val pending = todays.filter { it.start != null && !it.done }
+    val current = pending.lastOrNull { it.activeAt(now) }
+    val next = current ?: pending.firstOrNull { it.start!! > now }
+        ?: pending.firstOrNull { it.item.needsCheck }
+    val date = remember(today) { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
     val screenMin = remember(tick) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
     val streak = dayStreak(items)
     val name = remember(tick) { AiSettings(ctx).userName }
@@ -483,7 +487,8 @@ fun TodayScreen(
             AssistantHero(
                 assistant, name, date,
                 remaining = checkable.size - done,
-                modifier = Modifier.fillParentMaxHeight(0.72f)
+                modifier = if (assistant.messages.isEmpty() && !assistant.busy && assistant.pending == null)
+                    Modifier else Modifier.fillParentMaxHeight(0.72f)
             )
         }
         item {
@@ -501,12 +506,19 @@ fun TodayScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 if (next != null) {
-                    Column {
-                        Text("дальше", fontFamily = Mono, fontSize = 11.sp, color = Color.Black)
-                        Text(next.title, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.Black)
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(when {
+                            current != null -> "сейчас"
+                            next.start!! < now -> "осталось"
+                            else -> "дальше"
+                        }, fontFamily = Mono, fontSize = 11.sp, color = Color.Black)
+                        Text(next.item.title, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.Black,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
+                    val showEnd = current != null && next.item.durationMin != null
                     Text(
-                        next.time ?: "", fontFamily = Mono, fontSize = 34.sp,
+                        if (showEnd) "до " + minToHhmm(next.item.endMin()!!) else next.timeLabel,
+                        fontFamily = Mono, fontSize = if (showEnd) 22.sp else 30.sp,
                         fontWeight = FontWeight.Medium, color = Color.Black
                     )
                 } else {
@@ -517,9 +529,9 @@ fun TodayScreen(
                 }
             }
         }
-        items(todays, key = { it.id }) { x ->
+        items(todays, key = { it.key }) { x ->
             Box(Modifier.padding(horizontal = 20.dp)) {
-                ItemRow(x, onToggle = { onToggle(x) }, onEdit = { onEdit(x) })
+                ItemRow(x, onToggle = { onToggle(x) }, onEdit = { onEdit(x.item) })
             }
         }
         item {
@@ -545,18 +557,19 @@ fun TodayScreen(
 }
 
 @Composable
-fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
-    val done = x.isDone()
+fun ItemRow(entry: DayEntry, onToggle: () -> Unit, onEdit: () -> Unit) {
+    val x = entry.item
+    val done = entry.done
     val boxColor by animateColorAsState(if (done) Color.White else Color.Transparent, tween(200), label = "check")
     Column(Modifier.clickable(onClick = onEdit)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(56.dp)) {
+            Column(Modifier.width(72.dp)) {
                 Text(
                     x.time ?: "—", fontFamily = Mono, fontSize = 15.sp,
                     color = if (done || x.time == null) Dim else Color.White
                 )
                 if (x.time != null && x.durationMin != null) {
-                    Text(minToHhmm(x.endMin() ?: 0), fontFamily = Mono, fontSize = 13.sp, color = Color(0xFF5E5E5E))
+                    Text(if (entry.continued) minToHhmm(entry.end!!) else x.endLabel(), fontFamily = Mono, fontSize = 12.sp, color = Dim)
                 }
             }
             Column(Modifier.weight(1f)) {
@@ -565,7 +578,11 @@ fun ItemRow(x: Item, onToggle: () -> Unit, onEdit: () -> Unit) {
                     Text(x.note, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.height(6.dp))
-                val meta = x.meta(x.type != ItemType.HABIT, includeEnd = false)
+                val meta = listOfNotNull(
+                    if (entry.continued) "со вчера" else null,
+                    x.durationMin?.let { hm(it.toLong()) },
+                    x.meta(x.type != ItemType.HABIT, includeEnd = false).ifEmpty { null }
+                ).joinToString(" · ")
                 if (meta.isNotEmpty()) Text(meta, fontFamily = Mono, fontSize = 11.sp, color = Dim)
                 if (x.type == ItemType.HABIT && x.needsCheck) {
                     Spacer(Modifier.height(6.dp))
@@ -907,7 +924,7 @@ private fun Item.meta(includeType: Boolean, includeEnd: Boolean = true): String 
     val parts = mutableListOf<String>()
     if (includeType) parts.add(typeName(type))
     if (priority > 0 && type == ItemType.TASK) parts.add("!".repeat(priority))
-    if (includeEnd && durationMin != null) parts.add(if (time != null) "до " + minToHhmm(endMin() ?: 0) else hm(durationMin.toLong()))
+    if (includeEnd && durationMin != null) parts.add(if (time != null) "до " + endLabel() else hm(durationMin.toLong()))
     if (category.isNotBlank()) parts.add("#$category")
     return parts.joinToString(" · ")
 }
@@ -1113,7 +1130,7 @@ fun StatsDialog(x: Item, onDismiss: () -> Unit) {
 enum class ScheduleMode(val label: String) { Day("день"), Week("неделя"), All("все") }
 
 private sealed class Slot {
-    class Entry(val item: Item) : Slot()
+    class Entry(val value: DayEntry) : Slot()
     class Free(val gap: Gap) : Slot()
 }
 
@@ -1131,8 +1148,16 @@ fun ScheduleScreen(
         Column(Modifier.padding(horizontal = 20.dp)) {
             Text("Расписание", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
             Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ScheduleMode.values().forEach { m -> Chip(m.label, mode == m, 12.sp) { onMode(m) } }
+            Row(Modifier.fillMaxWidth().background(Color(0xFF171717)).padding(3.dp)) {
+                ScheduleMode.values().forEach { m ->
+                    val selected = mode == m
+                    Box(Modifier.weight(1f).height(40.dp)
+                        .background(if (selected) Color.White else Color.Transparent)
+                        .clickable { onMode(m) }, contentAlignment = Alignment.Center) {
+                        Text(m.label, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                            color = if (selected) Color.Black else Color.LightGray)
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1152,22 +1177,31 @@ fun DayView(
     onMoveDay: (Item, String) -> Unit
 ) {
     val ctx = LocalContext.current
-    val today = LocalDate.now()
-    val day = itemsOnDay(all, date, today)
+    val clock = plannerClock()
+    val today = clock.toLocalDate()
+    val now = if (today == date) clock.hour * 60 + clock.minute else -1
+    val day = dayEntries(all, date, today)
     val conf = conflicts(day)
     val gaps = freeGaps(day)
-    var expanded by remember { mutableStateOf<String?>(null) }
-    val fmt = remember { DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru")) }
-
-    val timed = day.filter { it.startMin() != null }
-    val untimed = day.filter { it.startMin() == null }
+    var expanded by remember(date) { mutableStateOf<String?>(null) }
+    val fmt = remember { DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale("ru")) }
+    val untimed = day.filter { it.start == null }
     val entries = mutableListOf<Pair<Int, Slot>>()
-    timed.forEach { entries.add((it.startMin() ?: 0) to Slot.Entry(it)) }
+    day.forEach { e -> e.start?.let { entries.add(it to Slot.Entry(e)) } }
     gaps.forEach { entries.add(it.from to Slot.Free(it)) }
     entries.sortBy { it.first }
 
-    fun conflictWith(x: Item): List<Item> =
-        conf.filter { it.a.id == x.id || it.b.id == x.id }.map { if (it.a.id == x.id) it.b else it.a }
+    @Composable
+    fun renderEntry(e: DayEntry) {
+        val others = conf.mapNotNull { (a, b) ->
+            when (e) { a -> b.item; b -> a.item; else -> null }
+        }
+        DayRow(e, e.activeAt(now), others, expanded == e.key,
+            onToggle = { expanded = if (expanded == e.key) null else e.key },
+            onEdit = { onEdit(e.item) },
+            onChangeTime = { t -> onChangeTime(e.item, t) },
+            onMoveDay = { d -> onMoveDay(e.item, d) })
+    }
 
     Column {
         Row(
@@ -1193,52 +1227,40 @@ fun DayView(
             }
             SmallButton("›") { onDate(date.plusDays(1)) }
         }
-        val freeMin = gaps.sumOf { it.to - it.from }
-        Text(
-            "${day.size} записей · пересечений: ${conf.size} · свободно ${hm(freeMin.toLong())}",
-            fontFamily = Mono, fontSize = 11.sp, color = Dim,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-        )
-        HorizontalDivider(color = Line, thickness = 0.5.dp)
-
-        LazyColumn {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            DayTrack(day, now, true)
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                val busy = occupied(day).sumOf { it.to - it.from }
+                Text("занято  " + hm(busy.toLong()), fontFamily = Mono, fontSize = 12.sp)
+                Text(if (conf.isEmpty()) "окон от 30 мин  ${gaps.size}" else "пересечений  ${conf.size}",
+                    color = if (conf.isEmpty()) Dim else Color.White, fontFamily = Mono, fontSize = 11.sp)
+            }
+        }
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(date) { listState.scrollToItem(0) }
+        LazyColumn(state = listState) {
             items(entries) { (_, slot) ->
                 when (slot) {
-                    is Slot.Entry -> DayRow(
-                        slot.item, conflictWith(slot.item), expanded == slot.item.id,
-                        onToggle = { expanded = if (expanded == slot.item.id) null else slot.item.id },
-                        onEdit = { onEdit(slot.item) },
-                        onChangeTime = { t -> onChangeTime(slot.item, t) },
-                        onMoveDay = { d -> onMoveDay(slot.item, d) }
-                    )
-                    is Slot.Free -> Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(minToHhmm(slot.gap.from), fontFamily = Mono, fontSize = 13.sp, color = Line, modifier = Modifier.width(64.dp))
-                        Text(
-                            "свободно до ${minToHhmm(slot.gap.to)} · ${hm((slot.gap.to - slot.gap.from).toLong())}",
-                            fontFamily = Mono, fontSize = 12.sp, color = Dim
-                        )
+                    is Slot.Entry -> renderEntry(slot.value)
+                    is Slot.Free -> {
+                        val gap = slot.gap
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(minToHhmm(gap.from), fontFamily = Mono, fontSize = 13.sp,
+                                color = Dim, modifier = Modifier.width(72.dp))
+                            Text("свободно до ${minToHhmm(gap.to)}", fontSize = 13.sp, color = Color.LightGray)
+                            HorizontalDivider(Modifier.weight(1f).padding(horizontal = 10.dp), color = Line)
+                            Text(hm((gap.to - gap.from).toLong()), fontFamily = Mono, fontSize = 12.sp, color = Dim)
+                        }
                     }
                 }
             }
             if (untimed.isNotEmpty()) {
                 item {
-                    Text(
-                        "без времени", fontFamily = Mono, fontSize = 11.sp, color = Dim,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                    )
+                    Text("без времени", fontFamily = Mono, fontSize = 12.sp, color = Dim,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
                 }
-                items(untimed, key = { it.id }) { x ->
-                    DayRow(
-                        x, emptyList(), expanded == x.id,
-                        onToggle = { expanded = if (expanded == x.id) null else x.id },
-                        onEdit = { onEdit(x) },
-                        onChangeTime = { t -> onChangeTime(x, t) },
-                        onMoveDay = { d -> onMoveDay(x, d) }
-                    )
-                }
+                items(untimed, key = { it.key }) { renderEntry(it) }
             }
             item {
                 if (day.isEmpty()) Text("На этот день ничего нет.", color = Dim, modifier = Modifier.padding(20.dp))
@@ -1249,8 +1271,38 @@ fun DayView(
 }
 
 @Composable
+private fun DayTrack(day: List<DayEntry>, now: Int, labels: Boolean) {
+    val busy = occupied(day)
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(if (labels) 18.dp else 10.dp)) {
+        fun pos(min: Int) = size.width * min / DAY_MIN
+        val h = if (labels) 8.dp.toPx() else 5.dp.toPx()
+        val top = (size.height - h) / 2
+        fun bar(left: Float, width: Float, color: Color) {
+            drawRect(color, androidx.compose.ui.geometry.Offset(left, top),
+                androidx.compose.ui.geometry.Size(width, h))
+        }
+        bar(0f, size.width, Color(0xFF292929))
+        for (g in busy) bar(pos(g.from), pos(g.to - g.from).coerceAtLeast(1f), Color(0xFFCDCDCD))
+        for (hour in 1..23) bar(pos(hour * 60), 1.dp.toPx(), Color.Black)
+        if (now >= 0) {
+            val x = pos(now)
+            drawLine(Color.Black, androidx.compose.ui.geometry.Offset(x, 0f),
+                androidx.compose.ui.geometry.Offset(x, size.height), 4.dp.toPx())
+            drawLine(Color.White, androidx.compose.ui.geometry.Offset(x, 0f),
+                androidx.compose.ui.geometry.Offset(x, size.height), 2.dp.toPx())
+        }
+    }
+    if (labels) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        listOf("00", "06", "12", "18", "24").forEach {
+            Text(it, color = Dim, fontFamily = Mono, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
 private fun DayRow(
-    x: Item,
+    entry: DayEntry,
+    active: Boolean,
     conflictWith: List<Item>,
     expanded: Boolean,
     onToggle: () -> Unit,
@@ -1259,45 +1311,53 @@ private fun DayRow(
     onMoveDay: (String) -> Unit
 ) {
     val ctx = LocalContext.current
+    val x = entry.item
     val start = x.startMin()
-    val done = x.status == ItemStatus.DONE || x.isDone()
+    val done = entry.done
     val oneOff = x.type == ItemType.TASK || (x.type == ItemType.EVENT && x.repeatDays.isEmpty())
-
-    Column(Modifier.clickable(onClick = onToggle)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-            Column(Modifier.width(64.dp)) {
-                Text(x.time ?: "—", fontFamily = Mono, fontSize = 15.sp, color = if (done) Dim else Color.White)
-                val end = x.endMin()
-                if (x.durationMin != null && end != null) {
-                    Text(minToHhmm(end), fontFamily = Mono, fontSize = 12.sp, color = Dim)
+    val live = active && !done
+    val ink = if (live) Color.Black else if (done) Dim else Color.White
+    val secondary = if (live) Color.DarkGray else Color(0xFFAAAAAA)
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 3.dp).background(Color(0xFF121212))) {
+        Row(Modifier.fillMaxWidth().background(if (live) Color.White else Color.Transparent)
+            .clickable(onClick = onToggle).padding(horizontal = 8.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.width(72.dp)) {
+                Text(if (entry.continued) "00:00" else x.time ?: "—", fontFamily = Mono,
+                    fontWeight = FontWeight.Medium, fontSize = 15.sp, color = ink)
+                if (x.durationMin != null && start != null) {
+                    Text(if (entry.continued) minToHhmm(entry.end!!) else x.endLabel(),
+                        fontFamily = Mono, fontSize = 12.sp, color = secondary)
                 }
             }
-            Column(Modifier.weight(1f)) {
-                Text(x.title, fontSize = 17.sp, color = if (done) Dim else Color.White)
-                val m = x.meta(true)
-                if (m.isNotEmpty()) Text(m, fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                if (conflictWith.isNotEmpty()) {
-                    Text(
-                        "пересекается: " + conflictWith.joinToString(", ") { it.title },
-                        fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.Medium
-                    )
-                }
+            Box(Modifier.width(2.dp).height(36.dp).background(if (live) ink else Line))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                if (live) Text("сейчас", fontFamily = Mono, fontSize = 11.sp, color = secondary)
+                Text(x.title, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = ink)
+                val details = listOfNotNull(
+                    if (entry.continued) "со вчера, с ${x.time}" else x.meta(true, false),
+                    x.durationMin?.let { (if (entry.continued) "всего " else "") + hm(it.toLong()) }
+                )
+                Text(details.joinToString(" · "), fontSize = 12.sp, color = secondary)
+                if (conflictWith.isNotEmpty()) Text("Совпадает с «" + conflictWith.joinToString("», «") { it.title } + "»",
+                    fontSize = 13.sp, color = ink, fontWeight = FontWeight.Medium)
             }
+            Text(if (done) "✓" else if (expanded) "−" else "›", fontSize = 16.sp, color = secondary)
         }
         if (expanded) {
             Column(
-                Modifier.fillMaxWidth().padding(start = 84.dp, end = 20.dp, bottom = 12.dp),
+                Modifier.fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (start != null) {
-                        SmallButton("−15") { onChangeTime(minToHhmm(start - 15)) }
-                        SmallButton("+15") { onChangeTime(minToHhmm(start + 15)) }
+                        if (start >= 15) SmallButton("−15") { onChangeTime(minToHhmm(start - 15)) }
+                        if (start + 15 < DAY_MIN) SmallButton("+15") { onChangeTime(minToHhmm(start + 15)) }
                     }
                     SmallButton("время") {
                         val cur = x.time ?: "08:00"
                         TimePickerDialog(
-                            ctx, { _, h, m -> onChangeTime(String.format("%02d:%02d", h, m)) },
+                            ctx, { _, h, m -> onChangeTime(minToHhmm(h * 60 + m)) },
                             cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
                         ).show()
                     }
@@ -1322,7 +1382,8 @@ private fun DayRow(
 
 @Composable
 fun WeekView(all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit, onOpenDay: (LocalDate) -> Unit) {
-    val today = LocalDate.now()
+    val clock = plannerClock()
+    val today = clock.toLocalDate()
     val start = weekStart(date)
     val fmt = remember { DateTimeFormatter.ofPattern("EEE dd.MM", Locale("ru")) }
     val rangeFmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
@@ -1344,10 +1405,9 @@ fun WeekView(all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit, onOp
         LazyColumn {
             items(7) { i ->
                 val d = start.plusDays(i.toLong())
-                val day = itemsOnDay(all, d, today)
-                    .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
+                val day = dayEntries(all, d, today)
                 val conf = conflicts(day).size
-                val load = day.sumOf { it.durationMin ?: 0 }
+                val load = occupied(day).sumOf { it.to - it.from }
                 val info = listOfNotNull(
                     if (day.isNotEmpty()) "${day.size} зап." else null,
                     if (load > 0) hm(load.toLong()) else null,
@@ -1369,16 +1429,26 @@ fun WeekView(all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit, onOp
                                 color = if (d == today) Color.Black else Color.White
                             )
                         }
-                        Text(info, fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                        Text(info, fontFamily = Mono, fontSize = 11.sp, color = Dim,
+                            modifier = Modifier.weight(1f), textAlign = TextAlign.End)
                     }
                     Spacer(Modifier.height(6.dp))
+                    DayTrack(day, if (d == today) clock.hour * 60 + clock.minute else -1, false)
+                    Spacer(Modifier.height(6.dp))
                     if (day.isEmpty()) Text("пусто", fontSize = 13.sp, color = Dim)
-                    day.take(5).forEach { x ->
+                    day.take(5).forEach { e ->
+                        val x = e.item
                         Row(Modifier.padding(vertical = 1.dp)) {
-                            Text(x.time ?: "—", fontFamily = Mono, fontSize = 13.sp, color = Dim, modifier = Modifier.width(56.dp))
+                            val range = when {
+                                e.continued -> "до ${minToHhmm(e.end!!)}"
+                                x.time == null -> "—"
+                                x.durationMin == null -> x.time
+                                else -> "${x.time}–${x.endLabel()}"
+                            }
+                            Text(range, fontFamily = Mono, fontSize = 12.sp, color = Color.LightGray, modifier = Modifier.width(112.dp))
                             Text(
                                 x.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = if (x.status == ItemStatus.DONE || x.isDone(d)) Dim else Color.White
+                                color = if (e.done) Dim else Color.White
                             )
                         }
                     }
@@ -1748,7 +1818,7 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
     var transcribing by remember { mutableStateOf(false) }
     val recorder = remember { VoiceRecorder(ctx) }
     val scroll = rememberScrollState()
-    val hour = remember { LocalTime.now().hour }
+    val hour = LocalTime.now().hour
     val greeting = when (hour) {
         in 5..11 -> "Доброе утро"
         in 12..17 -> "Добрый день"
@@ -1857,7 +1927,9 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
         }
         Spacer(Modifier.height(8.dp))
 
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
+        if (a.messages.isEmpty() && !a.busy && a.pending == null) {
+            Spacer(Modifier.height(18.dp))
+        } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
             a.messages.forEachIndexed { i, msg -> ChatBubble(msg) { a.undoLine(i) } }
             if (a.busy && !a.liveOn) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
             a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
@@ -1870,6 +1942,12 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 input, { input = it },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color(0xFF171717),
+                    unfocusedContainerColor = Color(0xFF171717),
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedBorderColor = Dim
+                ),
                 placeholder = { Text("Спроси или поручи") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -1904,7 +1982,7 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("осталось $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            Text("осталось  $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
             SmallButton(if (a.liveOn) "live: стоп" else "live") { toggleLive() }
             Text(date, fontFamily = Mono, fontSize = 12.sp, color = Dim)
         }
@@ -2084,7 +2162,7 @@ private fun TimeButton(label: String, value: String, onPick: (String) -> Unit) {
     OutlinedButton(
         onClick = {
             TimePickerDialog(
-                ctx, { _, h, m -> onPick(String.format("%02d:%02d", h, m)) },
+                ctx, { _, h, m -> onPick(minToHhmm(h * 60 + m)) },
                 value.substring(0, 2).toInt(), value.substring(3, 5).toInt(), true
             ).show()
         },
@@ -2213,7 +2291,8 @@ fun ItemDialog(
     // событие должно быть привязано к дате или к дням недели, иначе оно нигде не появится
     val t0 = time
     val e0 = endTime
-    val endOk = e0 == null || t0 == null || hhmmToMin(e0) > hhmmToMin(t0)
+    val span = if (t0 != null && e0 != null) durationBetween(t0, e0) else null
+    val endOk = e0 == null || t0 == null || span != null
     val canSave = title.isNotBlank() && endOk && (type != ItemType.EVENT || date != null || days.isNotEmpty())
     val showDate = type != ItemType.HABIT || repeatMode == RepeatMode.INTERVAL
 
@@ -2287,14 +2366,14 @@ fun ItemDialog(
                             onClick = {
                                 val cur = time ?: "08:00"
                                 TimePickerDialog(
-                                    ctx, { _, h, m -> time = String.format("%02d:%02d", h, m) },
+                                    ctx, { _, h, m -> time = minToHhmm(h * 60 + m) },
                                     cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
                                 ).show()
                             },
                             shape = RectangleShape,
                             border = BorderStroke(1.dp, Color.White)
                         ) { Text(time ?: "не задано", fontFamily = Mono) }
-                        if (time != null) TextButton(onClick = { time = null }) { Text("убрать") }
+                        if (time != null) TextButton(onClick = { time = null; endTime = null }) { Text("убрать") }
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -2305,7 +2384,7 @@ fun ItemDialog(
                                 val st = time
                                 val cur = endTime ?: st?.let { minToHhmm(hhmmToMin(it) + 60) } ?: "09:00"
                                 TimePickerDialog(
-                                    ctx, { _, h, m -> endTime = String.format("%02d:%02d", h, m) },
+                                    ctx, { _, h, m -> endTime = minToHhmm(h * 60 + m) },
                                     cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
                                 ).show()
                             },
@@ -2318,7 +2397,10 @@ fun ItemDialog(
                     if (time == null) {
                         Text("сначала укажи время начала", fontSize = 12.sp, color = Dim)
                     } else if (!endOk) {
-                        Text("окончание должно быть позже начала", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Начало и окончание совпадают", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    } else if (span != null && t0 != null && e0 != null) {
+                        val suffix = if (hhmmToMin(e0) < hhmmToMin(t0)) " · окончание на следующий день" else ""
+                        Text(hm(span.toLong()) + suffix, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
                 }
 
@@ -2343,7 +2425,7 @@ fun ItemDialog(
                             onClick = {
                                 val cur = remindAt ?: time ?: "09:00"
                                 TimePickerDialog(
-                                    ctx, { _, h, m -> remindAt = String.format("%02d:%02d", h, m); remindMin = null },
+                                    ctx, { _, h, m -> remindAt = minToHhmm(h * 60 + m); remindMin = null },
                                     cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
                                 ).show()
                             },
@@ -2504,9 +2586,9 @@ fun ItemDialog(
                     val tE = endTime
                     val durationOut: Int? = when {
                         type == ItemType.GOAL -> null
-                        tS != null && tE != null -> (hhmmToMin(tE) - hhmmToMin(tS)).takeIf { it > 0 }
+                        tS != null && tE != null -> span
                         tS != null -> null
-                        else -> initial?.durationMin
+                        else -> initial?.takeIf { it.time == null }?.durationMin
                     }
                     val habitInterval = type == ItemType.HABIT && repeatMode == RepeatMode.INTERVAL
                     onSave(

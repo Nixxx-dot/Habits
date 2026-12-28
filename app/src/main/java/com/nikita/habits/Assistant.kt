@@ -87,20 +87,21 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
     private fun getSchedule(a: JSONObject): ToolOutcome {
         val today = LocalDate.now()
         val d = date(a, "date")?.let { LocalDate.parse(it) } ?: today
-        val day = itemsOnDay(repo.all(), d, today)
-            .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
+        val day = dayEntries(repo.all(), d, today)
         val items = JSONArray()
-        day.forEach {
+        day.forEach { entry ->
+            val x = entry.item
             items.put(
-                JSONObject().put("id", it.id).put("type", it.type.name.lowercase()).put("title", it.title)
-                    .put("time", it.time ?: JSONObject.NULL)
-                    .put("duration_min", it.durationMin ?: JSONObject.NULL)
-                    .put("done", it.isDone(d))
+                JSONObject().put("id", x.id).put("type", x.type.name.lowercase()).put("title", x.title)
+                    .put("time", x.time ?: JSONObject.NULL)
+                    .put("start_date", entry.origin.toString())
+                    .put("duration_min", x.durationMin ?: JSONObject.NULL)
+                    .put("done", entry.done)
             )
         }
         return ok(
             JSONObject().put("date", d.toString()).put("items", items)
-                .put("conflicts", JSONArray(conflicts(day).map { "${it.a.title} / ${it.b.title}" }))
+                .put("conflicts", JSONArray(conflicts(day).map { "${it.a.item.title} / ${it.b.item.title}" }))
                 .put("free", JSONArray(freeGaps(day).map { "${minToHhmm(it.from)}-${minToHhmm(it.to)}" }))
         )
     }
@@ -109,7 +110,7 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
         val today = LocalDate.now()
         val d = date(a, "date")?.let { LocalDate.parse(it) } ?: today
         val min = if (has(a, "min_minutes")) a.getInt("min_minutes") else 30
-        val gaps = freeGaps(itemsOnDay(repo.all(), d, today)).filter { it.to - it.from >= min }
+        val gaps = freeGaps(dayEntries(repo.all(), d, today)).filter { it.to - it.from >= min }
         return ok(
             JSONObject().put("date", d.toString())
                 .put("free", JSONArray(gaps.map { "${minToHhmm(it.from)}-${minToHhmm(it.to)}" }))
@@ -241,9 +242,8 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
         if (has(a, "end_time")) {
             val end = time(a, "end_time")
             if (end != null && start != null) {
-                val d = hhmmToMin(end) - hhmmToMin(start)
-                if (d > 0) return d
-                throw IllegalArgumentException("end_time должно быть позже time")
+                return durationBetween(start, end)
+                    ?: throw IllegalArgumentException("Начало и окончание совпадают")
             }
         }
         return if (has(a, "duration_min")) a.getInt("duration_min").takeIf { it > 0 } else null
@@ -307,9 +307,16 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
         if (x.time == null) return emptyList()
         val today = LocalDate.now()
         val day = (0..14).map { today.plusDays(it.toLong()) }.firstOrNull { x.occursOn(it) } ?: return emptyList()
-        val items = itemsOnDay(repo.all(), day, today)
-        return conflicts(items).filter { it.a.id == x.id || it.b.id == x.id }
-            .map { if (it.a.id == x.id) it.b.title else it.a.title }
+        val dates = if ((x.endMin() ?: 0) > DAY_MIN) listOf(day, day.plusDays(1)) else listOf(day)
+        return dates.flatMap { d ->
+            conflicts(dayEntries(repo.all(), d, today)).mapNotNull { (a, b) ->
+                when {
+                    a.item.id == x.id && a.origin == day -> b.item.title
+                    b.item.id == x.id && b.origin == day -> a.item.title
+                    else -> null
+                }
+            }
+        }.distinct()
     }
 
     companion object {
@@ -549,10 +556,13 @@ class AssistantController(
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
         val weekday = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale("ru"))
-        val todayList = itemsOnDay(repo.all(), today, today)
-            .sortedWith(compareBy<Item>({ it.startMin() == null }, { it.startMin() }))
+        val todayList = dayEntries(repo.all(), today, today)
             .take(15)
-            .joinToString("\n") { "${it.id}|${it.time ?: "-"}|${it.title}|${if (it.isDone(today)) "сделано" else "нет"}" }
+            .joinToString("\n") {
+                val x = it.item
+                val range = if (x.durationMin != null && x.time != null) "${x.time}–${x.endLabel()}" else x.time ?: "-"
+                "${x.id}|${it.origin} $range|${x.title}|${if (it.done) "сделано" else "нет"}"
+            }
             .ifBlank { "пусто" }
         val settings = AiSettings(ctx)
         val ownerLine = if (settings.userName.isNotBlank()) "Хозяина зовут ${settings.userName.trim()}.\n" else ""
@@ -561,7 +571,7 @@ ${ownerLine}Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPa
 Сущности: событие (event: разовое по дате или постоянное по дням недели), задача (task: срок; без срока попадает в Inbox), привычка (habit: каждый день, по дням недели или раз в N дней), цель (goal).
 У каждой записи есть признак needs_check. true: дело нужно сделать и отметить галочкой (турник, уборка, задачи, привычки). false: фиксированное дело, которое просто стоит в расписании и отмечать его не нужно (учёба, пары, встречи, события). Если хозяин не уточнил, для events ставь false, для остального true.
 Правила:
-- Время окончания передавай через end_time (HH:mm). Если хозяин называет длительность («на час»), посчитай end_time сам.
+- Время окончания передавай через end_time (HH:mm). Окончание раньше начала означает следующий день. Если указана длительность, передай duration_min. Для отметки ночного дела используй дату начала (start_date).
 - Напоминание по умолчанию приходит в момент начала (у фиксированных дел за 10 минут). Если хозяин просит напомнить заранее, используй remind_before_min (минуты до начала, -1 отключает), если в конкретное время дня, remind_at (HH:mm).
 - Относительные даты («завтра», «в пятницу», «через неделю») считай от текущей даты. В вызовы передавай даты как YYYY-MM-DD, время как HH:mm в 24-часовом формате.
 - Перед добавлением события со временем проверь день через get_schedule или find_free_slots. Если есть пересечение, сделай то, что просили, и коротко предупреди о нём.

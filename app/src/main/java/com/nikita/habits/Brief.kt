@@ -42,15 +42,15 @@ object Brief {
         val today = LocalDate.now()
         val morning = kind == "morning"
         val day = if (morning) today else today.plusDays(1)
-        val plan = itemsOnDay(all, day, today).sortedBy { it.startMin() ?: 1440 }
+        val plan = dayEntries(all, day, today)
         val lines = mutableListOf<String>()
         if (!morning) {
-            val check = itemsOnDay(all, today, today).filter { it.needsCheck }
-            lines.add("Сделано ${check.count { it.isDone(today) }} из ${check.size}")
+            val check = dayEntries(all, today, today).filter { !it.continued && it.item.needsCheck }
+            lines.add("Сделано ${check.count { it.done }} из ${check.size}")
             lines.add("Завтра:")
         }
         if (plan.isEmpty()) lines.add("Дел нет")
-        plan.take(5).forEach { lines.add(((it.time ?: "") + " " + it.title).trim()) }
+        plan.take(5).forEach { lines.add((it.timeLabel + " " + it.item.title).trim()) }
         if (plan.size > 5) lines.add("и ещё ${plan.size - 5}")
         freeGaps(plan).mapNotNull { gap ->
             val now = LocalTime.now()

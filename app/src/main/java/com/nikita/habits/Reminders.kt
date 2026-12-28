@@ -42,7 +42,7 @@ object Reminders {
     }
 
     /** Ближайший момент срабатывания; null, если напоминать не нужно. */
-    private fun nextTrigger(item: Item): Long? {
+    private fun nextTrigger(item: Item): Pair<Long, LocalDate>? {
         if (item.remindMin == -1) return null
         val base = item.remindAt ?: item.time ?: return null
         val (hh, mm) = base.split(":").map { it.toInt() }
@@ -52,7 +52,7 @@ object Reminders {
         repeat(366) {
             if (item.occursOn(day)) {
                 val at = day.atTime(hh, mm).minusMinutes(lead)
-                if (at.isAfter(now)) return at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                if (at.isAfter(now)) return at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() to day
             }
             day = day.plusDays(1)
         }
@@ -69,27 +69,28 @@ object Reminders {
     }
 
     fun schedule(ctx: Context, item: Item) {
-        val p = pending(ctx, item)
-        val at = nextTrigger(item)
-        if (at == null) ctx.getSystemService(AlarmManager::class.java).cancel(p) else setAlarm(ctx, at, p)
+        val trigger = nextTrigger(item)
+        if (trigger == null) cancel(ctx, item)
+        else setAlarm(ctx, trigger.first, pending(ctx, item, trigger.second))
     }
 
     fun cancel(ctx: Context, item: Item) {
         ctx.getSystemService(AlarmManager::class.java).cancel(pending(ctx, item))
     }
 
-    private fun pending(ctx: Context, item: Item): PendingIntent =
+    private fun pending(ctx: Context, item: Item, origin: LocalDate? = null): PendingIntent =
         PendingIntent.getBroadcast(
             ctx, item.id.hashCode(),
-            Intent(ctx, ReminderReceiver::class.java).putExtra("id", item.id),
+            Intent(ctx, ReminderReceiver::class.java).putExtra("id", item.id).putExtra("origin", origin?.toString()),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
     /** Кнопки уведомлений, карточки и виджета. Для действий без записи id = "-". */
-    fun actionIntent(ctx: Context, action: String, id: String): PendingIntent =
+    fun actionIntent(ctx: Context, action: String, id: String, origin: LocalDate? = null): PendingIntent =
         PendingIntent.getBroadcast(
-            ctx, (action + id).hashCode(),
-            Intent(ctx, ActionReceiver::class.java).setAction(action).putExtra("id", id),
+            ctx, (action + id + (origin?.toString() ?: "")).hashCode(),
+            Intent(ctx, ActionReceiver::class.java).setAction(action).putExtra("id", id)
+                .putExtra("origin", origin?.toString()),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 }
@@ -102,13 +103,13 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val id = intent.getStringExtra("id") ?: return
         val item = ItemRepository.get(ctx).find(id) ?: return
-        // дело с отметкой, уже выполненное сегодня, не напоминает
-        if (!(item.needsCheck && item.isDone())) show(ctx, item)
+        val origin = intent.getStringExtra("origin")?.let { LocalDate.parse(it) } ?: LocalDate.now()
+        if (!(item.needsCheck && item.isDone(origin))) show(ctx, item, origin)
         Reminders.schedule(ctx, item)   // следующее срабатывание
         TodayCard.refresh(ctx)
     }
 
-    private fun show(ctx: Context, item: Item) {
+    private fun show(ctx: Context, item: Item, origin: LocalDate) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(Reminders.CHANNEL, "Напоминания", NotificationManager.IMPORTANCE_HIGH)
@@ -123,7 +124,7 @@ class ReminderReceiver : BroadcastReceiver() {
         )
         val details = listOfNotNull(
             item.time,
-            item.durationMin?.let { "до ${minToHhmm(item.endMin() ?: 0)}" },
+            item.durationMin?.takeIf { item.time != null }?.let { "до ${item.endLabel()}" },
             item.category.takeIf { it.isNotBlank() }?.let { "#$it" }
         ).joinToString(" · ")
         val body = listOf(details, item.note).filter { it.isNotBlank() }.joinToString("\n")
@@ -148,7 +149,7 @@ class ReminderReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
 
         val oneOff = item.type == ItemType.TASK || (item.type == ItemType.EVENT && item.repeatDays.isEmpty())
-        if (item.needsCheck) b.addAction(notifAction("Готово", Reminders.actionIntent(ctx, Reminders.ACTION_DONE, item.id)))
+        if (item.needsCheck) b.addAction(notifAction("Готово", Reminders.actionIntent(ctx, Reminders.ACTION_DONE, item.id, origin)))
         if (item.needsCheck && oneOff) {
             b.addAction(notifAction("Завтра", Reminders.actionIntent(ctx, Reminders.ACTION_TOMORROW, item.id)))
         }
@@ -168,7 +169,7 @@ class ReminderReceiver : BroadcastReceiver() {
 class ActionReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
-            Reminders.ACTION_PREV -> { TodayCard.move(ctx, -1); return }
+            Reminders.ACTION_PREV -> { TodayCard.move(ctx, -1); TodayWidget.refresh(ctx); return }
             Reminders.ACTION_NEXT -> { TodayCard.move(ctx, 1); return }
         }
         val id = intent.getStringExtra("id") ?: return
@@ -176,7 +177,7 @@ class ActionReceiver : BroadcastReceiver() {
         val item = repo.find(id)
         if (item != null) {
             when (intent.action) {
-                Reminders.ACTION_DONE -> repo.setDone(id, LocalDate.now(), true)
+                Reminders.ACTION_DONE -> repo.setDone(id, intent.getStringExtra("origin")?.let { LocalDate.parse(it) } ?: LocalDate.now(), true)
                 Reminders.ACTION_TOMORROW -> {
                     repo.reschedule(id, LocalDate.now().plusDays(1).toString())
                     repo.find(id)?.let { Reminders.schedule(ctx, it) }

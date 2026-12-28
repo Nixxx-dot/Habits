@@ -19,10 +19,14 @@ object TodayWidget {
     fun build(ctx: Context): RemoteViews {
         val all = ItemRepository.get(ctx).all()
         val today = LocalDate.now()
-        val todays = itemsOnDay(all, today, today)
-        val checkable = todays.filter { it.needsCheck }
-        val done = checkable.count { it.isDone() }
-        val list = relevantToday(all)
+        val todays = dayEntries(all, today, today)
+        val checkable = todays.filter { !it.continued && it.item.needsCheck }
+        val done = checkable.count { it.done }
+        val now = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
+        val list = todays.filter {
+            if (it.item.needsCheck) !it.done && (!it.continued || it.activeAt(now))
+            else (it.end ?: Int.MAX_VALUE) > now
+        }.sortedByDescending { it.activeAt(now) }
 
         val v = RemoteViews(ctx.packageName, R.layout.widget_today)
         v.setTextViewText(R.id.w_title, "Сегодня  $done/${checkable.size}")
@@ -32,10 +36,10 @@ object TodayWidget {
                 v.setViewVisibility(rows[i], View.GONE)
             } else {
                 v.setViewVisibility(rows[i], View.VISIBLE)
-                v.setTextViewText(txts[i], (x.time?.let { "$it  " } ?: "") + x.title)
-                if (x.needsCheck) {
+                v.setTextViewText(txts[i], (x.timeLabel + "  " + x.item.title).trim())
+                if (x.item.needsCheck) {
                     v.setViewVisibility(chks[i], View.VISIBLE)
-                    v.setOnClickPendingIntent(chks[i], Reminders.actionIntent(ctx, Reminders.ACTION_DONE, x.id))
+                    v.setOnClickPendingIntent(chks[i], Reminders.actionIntent(ctx, Reminders.ACTION_DONE, x.item.id, x.origin))
                 } else {
                     v.setViewVisibility(chks[i], View.INVISIBLE)
                 }
