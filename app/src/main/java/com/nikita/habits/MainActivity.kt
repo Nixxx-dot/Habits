@@ -86,21 +86,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) VoiceRequest.check(intent)
         if (savedInstanceState == null) AddRequest.check(intent)
 
-        // Все обычные (runtime) разрешения запрашиваем сразу, для удобства тестирования.
-        val wanted = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            add(Manifest.permission.CAMERA)
-            if (Build.VERSION.SDK_INT >= 33) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-                add(Manifest.permission.READ_MEDIA_IMAGES)
-                add(Manifest.permission.READ_MEDIA_VIDEO)
-                add(Manifest.permission.READ_MEDIA_AUDIO)
-            } else {
-                add(Manifest.permission.READ_EXTERNAL_STORAGE)
-            }
-        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (wanted.isNotEmpty()) permLauncher.launch(wanted.toTypedArray())
-
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        Look.init(this)
         val repo = ItemRepository.get(this)
         Reminders.scheduleAll(this, repo.all())
         TodayCard.refresh(this)
@@ -120,23 +108,6 @@ class MainActivity : ComponentActivity() {
 // ---------- тема: только чёрное, белое и серое ----------
 
 
-private val Scheme = darkColorScheme(
-    primary = Color.White, onPrimary = Color.Black,
-    background = Color.Black, onBackground = Color.White,
-    surface = Color.Black, onSurface = Color.White,
-    surfaceVariant = Color(0xFF111111), onSurfaceVariant = Dim,
-    outline = Line,
-    surfaceContainerHigh = Color(0xFF111111),
-    surfaceContainerHighest = Color(0xFF1A1A1A),
-)
-
-@Composable
-fun Theme(content: @Composable () -> Unit) = MaterialTheme(
-    colorScheme = Scheme,
-    shapes = Shapes(Square, Square, Square, Square, Square),
-    content = content
-)
-
 enum class Screen(val label: String) {
     Today("Сегодня"),
     Base("Расписание"),
@@ -144,7 +115,7 @@ enum class Screen(val label: String) {
     Search("Поиск"),
     ScreenTime("Экранное время"),
     Analytics("Аналитика"),
-    Block("Блокировка"),
+    Studio("Оформление"), Focus("Фокус"), Smart("Jarvis"), Block("Блокировка"),
     Archive("Архив"),
     History("История"),
     Settings("Настройки"),
@@ -153,7 +124,7 @@ enum class Screen(val label: String) {
 // ---------- помощники ----------
 
 @Composable
-private fun plannerClock(): java.time.LocalDateTime {
+internal fun plannerClock(): java.time.LocalDateTime {
     val clock by produceState(java.time.LocalDateTime.now(), LocalLifecycleOwner.current) {
         while (true) {
             value = java.time.LocalDateTime.now()
@@ -164,12 +135,13 @@ private fun plannerClock(): java.time.LocalDateTime {
 }
 
 /** Серия дней, в которые выполнено всё запланированное. Пустые дни пропускаются. */
-private fun dayStreak(items: List<Item>): Int {
+internal fun dayStreak(items: List<Item>): Int {
     val today = LocalDate.now()
+    val habits = items.filter { it.type == ItemType.HABIT && it.needsCheck }.associateWith { it.firstDay() }
     var day = today
     var n = 0
     repeat(730) {
-        val s = items.filter { it.type == ItemType.HABIT && it.needsCheck && it.occursOn(day) }
+        val s = habits.filter { (x, first) -> day >= first && x.occursOn(day) }.keys
         if (s.isNotEmpty()) {
             if (s.all { it.isDone(day) }) n++ else if (day != today) return n
         }
@@ -178,7 +150,7 @@ private fun dayStreak(items: List<Item>): Int {
     return n
 }
 
-private fun hm(min: Long): String {
+internal fun hm(min: Long): String {
     val h = min / 60
     val m = min % 60
     return when {
@@ -200,13 +172,20 @@ fun App(repo: ItemRepository) {
     var toDelete by remember { mutableStateOf<Item?>(null) }
     var newType by remember { mutableStateOf(ItemType.HABIT) }
     var baseFilter by remember { mutableStateOf<ItemType?>(null) }
-    var scheduleMode by remember { mutableStateOf(ScheduleMode.Day) }
+    var scheduleMode by remember { mutableStateOf(ScheduleMode.Grid) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
+    val realDay = plannerClock().toLocalDate()
+    var lastDay by remember { mutableStateOf(realDay) }
+    LaunchedEffect(realDay) {
+        if (selectedDate == lastDay) selectedDate = realDay
+        lastDay = realDay
+    }
     var newDate by remember { mutableStateOf<String?>(null) }
     var statsFor by remember { mutableStateOf<Item?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    androidx.activity.compose.BackHandler(screen!=Screen.Today && drawer.isClosed && !showEditor){screen=Screen.Today}
 
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
@@ -257,37 +236,39 @@ fun App(repo: ItemRepository) {
         AssistantController(
             ctx, repo, scope,
             onDataChanged = { refresh() },
-            onUndo = { n -> repeat(n) { undoLast() } }
+            onUndo = { n -> repo.batch { repeat(n) { undoLast() } } }
         )
     }
 
     ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = Color.Black, drawerShape = RectangleShape) {
+            ModalDrawerSheet(drawerContainerColor = Look.bg, drawerShape = RectangleShape) {
                 Text(
                     "habits", fontFamily = Mono, fontSize = 13.sp, color = Dim,
                     modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 20.dp)
                 )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                 Screen.values().filter { it != Screen.Search }.forEach { s ->
                     val sel = s == screen
                     Box(
                         Modifier.fillMaxWidth()
-                            .background(if (sel) Color.White else Color.Black)
+                            .background(if (sel) Look.ink else Look.bg)
                             .clickable { screen = s; scope.launch { drawer.close() } }
                             .padding(horizontal = 20.dp, vertical = 14.dp)
                     ) {
                         Text(
                             s.label + (if (s == Screen.Inbox && inboxCount > 0) "  $inboxCount" else ""), fontSize = 20.sp, fontWeight = FontWeight.Medium,
-                            color = if (sel) Color.Black else Color.White
+                            color = if (sel) Look.bg else Look.ink
                         )
                     }
+                }
                 }
             }
         }
     ) {
         Scaffold(
-            containerColor = Color.Black,
+            containerColor = Look.bg,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 Row(
@@ -296,12 +277,12 @@ fun App(repo: ItemRepository) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Icon(
-                        Icons.Default.Menu, contentDescription = "Меню", tint = Color.White,
-                        modifier = Modifier.size(28.dp).clickable { scope.launch { drawer.open() } }
+                        Icons.Default.Menu, contentDescription = "Меню", tint = Look.ink,
+                        modifier = Modifier.size(Look.value.icon.dp).clickable { scope.launch { drawer.open() } }
                     )
                     Icon(
-                        Icons.Default.Search, contentDescription = "Поиск", tint = Color.White,
-                        modifier = Modifier.size(28.dp).clickable { screen = Screen.Search }
+                        Icons.Default.Search, contentDescription = "Поиск", tint = Look.ink,
+                        modifier = Modifier.size(Look.value.icon.dp).clickable { screen = Screen.Search }
                     )
                     
                 }
@@ -315,15 +296,15 @@ fun App(repo: ItemRepository) {
                             newType = if (screen == Screen.Base) (if (inPlanner) ItemType.EVENT else baseFilter ?: ItemType.HABIT) else ItemType.HABIT
                             newDate = if (inPlanner) selectedDate.toString() else null
                             showEditor = true
-                        }, shape = RectangleShape,
-                        containerColor = Color.White, contentColor = Color.Black
+                        }, shape = Look.shape,
+                        containerColor = Look.ink, contentColor = Look.bg
                     ) { Icon(Icons.Default.Add, contentDescription = "Добавить") }
                 }
             }
         ) { pad ->
             when (screen) {
                 Screen.Today -> TodayScreen(
-                    items, tick, ctx, pad, assistant,
+                    items, tick, ctx, pad, assistant, { screen = it },
                     onToggle = { e -> repo.setDone(e.item.id, e.origin, !e.done); refresh() },
                     onEdit = { editing = it; showEditor = true }
                 )
@@ -338,6 +319,11 @@ fun App(repo: ItemRepository) {
                         toastUndo("Время изменено")
                         repo.find(x.id)?.let { Reminders.schedule(ctx, it) }
                         refresh()
+                    },
+                    onStretch = { x ->
+                        repo.update(x)?.let { Reminders.schedule(ctx,it) }
+                        refresh()
+                        toastUndo("Длительность изменена")
                     },
                     onMoveDay = { x, d ->
                         repo.reschedule(x.id, d)
@@ -362,7 +348,10 @@ fun App(repo: ItemRepository) {
                 )
                 Screen.ScreenTime -> ScreenTimeScreen(ctx, tick, pad)
                 Screen.Analytics -> AnalyticsScreen(items, pad)
-                Screen.Block -> Placeholder(pad, "Блокировка", "Ограничения для отвлекающих приложений.")
+                Screen.Block -> BlockPage(pad)
+                Screen.Studio -> StudioPage(pad)
+                Screen.Focus -> FocusPage(items, pad)
+                Screen.Smart -> SmartPage(pad, items) { assistant.send(it); screen = Screen.Today }
                 Screen.Search -> SearchScreen(items, pad, onEdit = { editing = it; showEditor = true })
                 Screen.History -> HistoryScreen(repo, items, pad, onUndo = { undoLast() })
                 Screen.Archive -> ArchiveScreen(
@@ -440,9 +429,9 @@ fun Segments(total: Int, filled: Int, height: Dp = 10.dp, gap: Dp = 4.dp, modifi
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
         repeat(total) { i ->
             val bg by animateColorAsState(
-                if (i < filled) Color.White else Color.Transparent, tween(300), label = "segment"
+                if (i < filled) Look.ink else Color.Transparent, tween(Look.value.speed), label = "segment"
             )
-            Box(Modifier.weight(1f).height(height).background(bg).border(1.dp, Color.White))
+            Box(Modifier.weight(1f).height(height).background(bg).border(1.dp, Look.ink))
         }
     }
 }
@@ -457,151 +446,6 @@ fun WeekDots(days: List<Boolean>) {
                 )
             )
         }
-    }
-}
-
-// ---------- экран «Сегодня» ----------
-
-@Composable
-fun TodayScreen(
-    items: List<Item>, tick: Int, ctx: Context, pad: PaddingValues, assistant: AssistantController,
-    onToggle: (DayEntry) -> Unit, onEdit: (Item) -> Unit
-) {
-    val clock = plannerClock()
-    val today = clock.toLocalDate()
-    val now = clock.hour * 60 + clock.minute
-    val todays = dayEntries(items, today).filter { !it.continued || it.activeAt(now) || (it.item.needsCheck && !it.done) }
-    val checkable = todays.filter { !it.continued && it.item.needsCheck }
-    val done = checkable.count { it.done }
-    val pending = todays.filter { it.start != null && !it.done }
-    val current = pending.lastOrNull { it.activeAt(now) }
-    val next = current ?: pending.firstOrNull { it.start!! > now }
-        ?: pending.firstOrNull { it.item.needsCheck }
-    val date = remember(today) { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
-    val screenMin = remember(tick) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
-    val streak = dayStreak(items)
-    val name = remember(tick) { AiSettings(ctx).userName }
-
-    LazyColumn(Modifier.padding(pad)) {
-        item {
-            AssistantHero(
-                assistant, name, date,
-                remaining = checkable.size - done,
-                modifier = if (assistant.messages.isEmpty() && !assistant.busy && assistant.pending == null)
-                    Modifier else Modifier.fillParentMaxHeight(0.72f)
-            )
-        }
-        item {
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                
-                Spacer(Modifier.height(16.dp))
-                Segments(checkable.size, done)
-                Spacer(Modifier.height(18.dp))
-            }
-        }
-        item {
-            Row(
-                Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                if (next != null) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(when {
-                            current != null -> "сейчас"
-                            next.start!! < now -> "осталось"
-                            else -> "дальше"
-                        }, fontFamily = Mono, fontSize = 11.sp, color = Color.Black)
-                        Text(next.item.title, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.Black,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    val showEnd = current != null && next.item.durationMin != null
-                    Text(
-                        if (showEnd) "до " + minToHhmm(next.item.endMin()!!) else next.timeLabel,
-                        fontFamily = Mono, fontSize = if (showEnd) 22.sp else 30.sp,
-                        fontWeight = FontWeight.Medium, color = Color.Black
-                    )
-                } else {
-                    Text(
-                        if (todays.isEmpty()) "на сегодня пусто" else "на сегодня всё",
-                        fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.Black
-                    )
-                }
-            }
-        }
-        items(todays, key = { it.key }) { x ->
-            Box(Modifier.padding(horizontal = 20.dp)) {
-                ItemRow(x, onToggle = { onToggle(x) }, onEdit = { onEdit(x.item) })
-            }
-        }
-        item {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("экранное время", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Text(
-                        if (screenMin >= 0) hm(screenMin) else "—",
-                        fontFamily = Mono, fontSize = 20.sp, fontWeight = FontWeight.Medium
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("серия", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Text("$streak дн", fontFamily = Mono, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-            Spacer(Modifier.height(80.dp))
-        }
-    }
-}
-
-@Composable
-fun ItemRow(entry: DayEntry, onToggle: () -> Unit, onEdit: () -> Unit) {
-    val x = entry.item
-    val done = entry.done
-    val boxColor by animateColorAsState(if (done) Color.White else Color.Transparent, tween(200), label = "check")
-    Column(Modifier.clickable(onClick = onEdit)) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(72.dp)) {
-                Text(
-                    x.time ?: "—", fontFamily = Mono, fontSize = 15.sp,
-                    color = if (done || x.time == null) Dim else Color.White
-                )
-                if (x.time != null && x.durationMin != null) {
-                    Text(if (entry.continued) minToHhmm(entry.end!!) else x.endLabel(), fontFamily = Mono, fontSize = 12.sp, color = Dim)
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Text(x.title, fontSize = 18.sp, color = if (done) Dim else Color.White)
-                if (x.note.isNotBlank()) {
-                    Text(x.note, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.height(6.dp))
-                val meta = listOfNotNull(
-                    if (entry.continued) "со вчера" else null,
-                    x.durationMin?.let { hm(it.toLong()) },
-                    x.meta(x.type != ItemType.HABIT, includeEnd = false).ifEmpty { null }
-                ).joinToString(" · ")
-                if (meta.isNotEmpty()) Text(meta, fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                if (x.type == ItemType.HABIT && x.needsCheck) {
-                    Spacer(Modifier.height(6.dp))
-                    WeekDots(x.lastDays(7))
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            if (x.needsCheck) {
-                Box(
-                    Modifier.size(32.dp).clickable(onClick = onToggle).background(boxColor).border(1.5.dp, Color.White),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (done) Icon(Icons.Default.Check, contentDescription = "Готово", tint = Color.Black, modifier = Modifier.size(22.dp))
-                }
-            } else {
-                Spacer(Modifier.size(32.dp))
-            }
-        }
-        HorizontalDivider(color = Line, thickness = 0.5.dp)
     }
 }
 
@@ -620,8 +464,8 @@ fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
                 onClick = {
                     ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 },
-                shape = RectangleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                shape = Look.shape,
+                colors = ButtonDefaults.buttonColors(containerColor = Look.ink, contentColor = Look.bg)
             ) { Text("Открыть настройки") }
         } else {
             val usage = remember(tick) { ScreenTime.today(ctx) }
@@ -702,6 +546,9 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
+        var studio by remember { mutableStateOf(false) }
+        PermRow("Студия оформления") { studio = !studio }
+        if (studio) StudioControls()
         key(restoreTick) {
             AssistantSettingsSection(ctx)
             Spacer(Modifier.height(24.dp))
@@ -809,40 +656,40 @@ fun Placeholder(pad: PaddingValues, title: String, text: String) {
 
 // ---------- общие элементы ----------
 
-private val DAY_LABELS = listOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+internal val DAY_LABELS = listOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
 
 @Composable
 fun RowScope.Chip(label: String, selected: Boolean, size: androidx.compose.ui.unit.TextUnit = 11.sp, onClick: () -> Unit) {
     Box(
         Modifier.weight(1f).height(38.dp)
-            .then(if (selected) Modifier.background(Color.White) else Modifier.border(1.dp, Color.White))
+            .then(if (selected) Modifier.background(Look.ink) else Modifier.border(1.dp, Look.ink))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label, fontFamily = Mono, fontSize = size, softWrap = false, maxLines = 1,
-            color = if (selected) Color.Black else Color.White
+            color = if (selected) Look.bg else Look.ink
         )
     }
 }
 
-private fun typeName(t: ItemType) = when (t) {
+internal fun typeName(t: ItemType) = when (t) {
     ItemType.HABIT -> "привычка"
     ItemType.EVENT -> "событие"
     ItemType.TASK -> "задача"
     ItemType.GOAL -> "цель"
 }
 
-private fun typePlural(t: ItemType) = when (t) {
+internal fun typePlural(t: ItemType) = when (t) {
     ItemType.HABIT -> "привычки"
     ItemType.EVENT -> "события"
     ItemType.TASK -> "задачи"
     ItemType.GOAL -> "цели"
 }
 
-private fun dateShort(iso: String) = LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+internal fun dateShort(iso: String) = LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
 
-private fun Item.summary(): String {
+internal fun Item.summary(): String {
     val days = if (repeatDays.isEmpty()) null else repeatDays.sorted().joinToString(" ") { DAY_LABELS[it - 1] }
     val parts = mutableListOf<String>()
     when (type) {
@@ -920,7 +767,7 @@ fun BaseScreen(
 
 // ---------- мета-строка: приоритет, длительность, категория ----------
 
-private fun Item.meta(includeType: Boolean, includeEnd: Boolean = true): String {
+internal fun Item.meta(includeType: Boolean, includeEnd: Boolean = true): String {
     val parts = mutableListOf<String>()
     if (includeType) parts.add(typeName(type))
     if (priority > 0 && type == ItemType.TASK) parts.add("!".repeat(priority))
@@ -930,9 +777,9 @@ private fun Item.meta(includeType: Boolean, includeEnd: Boolean = true): String 
 }
 
 @Composable
-private fun SmallButton(label: String, onClick: () -> Unit) {
+internal fun SmallButton(label: String, onClick: () -> Unit) {
     Box(
-        Modifier.border(1.dp, Color.White).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)
+        Modifier.border(1.dp, Look.ink).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)
     ) { Text(label, fontFamily = Mono, fontSize = 11.sp) }
 }
 
@@ -962,10 +809,10 @@ fun InboxScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Box(
-                    Modifier.size(56.dp).background(Color.White)
+                    Modifier.size(56.dp).background(Look.ink)
                         .clickable(enabled = text.isNotBlank()) { onAdd(text.trim()); text = "" },
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Default.Add, contentDescription = "Добавить", tint = Color.Black) }
+                ) { Icon(Icons.Default.Add, contentDescription = "Добавить", tint = Look.bg) }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1029,8 +876,8 @@ fun ArchiveScreen(
             if (completed > 0) {
                 Button(
                     onClick = onArchiveCompleted,
-                    shape = RectangleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                    shape = Look.shape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Look.ink, contentColor = Look.bg)
                 ) { Text("Архивировать выполненные ($completed)") }
             } else {
                 Text("Выполненных записей для архива нет.", color = Dim, fontSize = 13.sp)
@@ -1066,7 +913,7 @@ fun ArchiveScreen(
 
 // ---------- прогресс цели ----------
 
-private fun goalLine(gp: GoalProgress): String {
+internal fun goalLine(gp: GoalProgress): String {
     val parts = mutableListOf("${(gp.fraction * 100).roundToInt()}%")
     if (gp.tasksTotal > 0) parts.add("задачи ${gp.tasksDone}/${gp.tasksTotal}")
     val hr = gp.habitRate
@@ -1078,7 +925,7 @@ private fun goalLine(gp: GoalProgress): String {
 // ---------- статистика привычки ----------
 
 @Composable
-private fun StatCell(label: String, value: String) {
+internal fun StatCell(label: String, value: String) {
     Column {
         Text(label, fontFamily = Mono, fontSize = 11.sp, color = Dim)
         Text(value, fontFamily = Mono, fontSize = 20.sp, fontWeight = FontWeight.Medium)
@@ -1107,8 +954,8 @@ fun StatsDialog(x: Item, onDismiss: () -> Unit) {
                             Box(
                                 Modifier.weight(1f).height(18.dp).then(
                                     when (v) {
-                                        1 -> Modifier.background(Color.White)
-                                        0 -> Modifier.border(1.dp, Color.White)
+                                        1 -> Modifier.background(Look.ink)
+                                        0 -> Modifier.border(1.dp, Look.ink)
                                         else -> Modifier.border(1.dp, Line)
                                     }
                                 )
@@ -1125,352 +972,16 @@ fun StatsDialog(x: Item, onDismiss: () -> Unit) {
     )
 }
 
-// ---------- расписание: день, неделя, все ----------
-
-enum class ScheduleMode(val label: String) { Day("день"), Week("неделя"), All("все") }
-
-private sealed class Slot {
-    class Entry(val value: DayEntry) : Slot()
-    class Free(val gap: Gap) : Slot()
-}
-
-@Composable
-fun ScheduleScreen(
-    all: List<Item>, pad: PaddingValues,
-    mode: ScheduleMode, onMode: (ScheduleMode) -> Unit,
-    date: LocalDate, onDate: (LocalDate) -> Unit,
-    filter: ItemType?, onFilter: (ItemType?) -> Unit,
-    onEdit: (Item) -> Unit,
-    onChangeTime: (Item, String?) -> Unit,
-    onMoveDay: (Item, String) -> Unit
-) {
-    Column(Modifier.padding(pad)) {
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("Расписание", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth().background(Color(0xFF171717)).padding(3.dp)) {
-                ScheduleMode.values().forEach { m ->
-                    val selected = mode == m
-                    Box(Modifier.weight(1f).height(40.dp)
-                        .background(if (selected) Color.White else Color.Transparent)
-                        .clickable { onMode(m) }, contentAlignment = Alignment.Center) {
-                        Text(m.label, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                            color = if (selected) Color.Black else Color.LightGray)
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        when (mode) {
-            ScheduleMode.Day -> DayView(all, date, onDate, onEdit, onChangeTime, onMoveDay)
-            ScheduleMode.Week -> WeekView(all, date, onDate) { d -> onDate(d); onMode(ScheduleMode.Day) }
-            ScheduleMode.All -> BaseScreen(all, PaddingValues(0.dp), filter, onFilter, onEdit)
-        }
-    }
-}
-
-@Composable
-fun DayView(
-    all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit,
-    onEdit: (Item) -> Unit,
-    onChangeTime: (Item, String?) -> Unit,
-    onMoveDay: (Item, String) -> Unit
-) {
-    val ctx = LocalContext.current
-    val clock = plannerClock()
-    val today = clock.toLocalDate()
-    val now = if (today == date) clock.hour * 60 + clock.minute else -1
-    val day = dayEntries(all, date, today)
-    val conf = conflicts(day)
-    val gaps = freeGaps(day)
-    var expanded by remember(date) { mutableStateOf<String?>(null) }
-    val fmt = remember { DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale("ru")) }
-    val untimed = day.filter { it.start == null }
-    val entries = mutableListOf<Pair<Int, Slot>>()
-    day.forEach { e -> e.start?.let { entries.add(it to Slot.Entry(e)) } }
-    gaps.forEach { entries.add(it.from to Slot.Free(it)) }
-    entries.sortBy { it.first }
-
-    @Composable
-    fun renderEntry(e: DayEntry) {
-        val others = conf.mapNotNull { (a, b) ->
-            when (e) { a -> b.item; b -> a.item; else -> null }
-        }
-        DayRow(e, e.activeAt(now), others, expanded == e.key,
-            onToggle = { expanded = if (expanded == e.key) null else e.key },
-            onEdit = { onEdit(e.item) },
-            onChangeTime = { t -> onChangeTime(e.item, t) },
-            onMoveDay = { d -> onMoveDay(e.item, d) })
-    }
-
-    Column {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            SmallButton("‹") { onDate(date.minusDays(1)) }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    date.format(fmt), fontFamily = Mono, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable {
-                        DatePickerDialog(
-                            ctx, { _, y, m, d -> onDate(LocalDate.of(y, m + 1, d)) },
-                            date.year, date.monthValue - 1, date.dayOfMonth
-                        ).show()
-                    }
-                )
-                if (date != today) {
-                    Spacer(Modifier.height(4.dp))
-                    SmallButton("сегодня") { onDate(today) }
-                }
-            }
-            SmallButton("›") { onDate(date.plusDays(1)) }
-        }
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-            DayTrack(day, now, true)
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                val busy = occupied(day).sumOf { it.to - it.from }
-                Text("занято  " + hm(busy.toLong()), fontFamily = Mono, fontSize = 12.sp)
-                Text(if (conf.isEmpty()) "окон от 30 мин  ${gaps.size}" else "пересечений  ${conf.size}",
-                    color = if (conf.isEmpty()) Dim else Color.White, fontFamily = Mono, fontSize = 11.sp)
-            }
-        }
-        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-        LaunchedEffect(date) { listState.scrollToItem(0) }
-        LazyColumn(state = listState) {
-            items(entries) { (_, slot) ->
-                when (slot) {
-                    is Slot.Entry -> renderEntry(slot.value)
-                    is Slot.Free -> {
-                        val gap = slot.gap
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text(minToHhmm(gap.from), fontFamily = Mono, fontSize = 13.sp,
-                                color = Dim, modifier = Modifier.width(72.dp))
-                            Text("свободно до ${minToHhmm(gap.to)}", fontSize = 13.sp, color = Color.LightGray)
-                            HorizontalDivider(Modifier.weight(1f).padding(horizontal = 10.dp), color = Line)
-                            Text(hm((gap.to - gap.from).toLong()), fontFamily = Mono, fontSize = 12.sp, color = Dim)
-                        }
-                    }
-                }
-            }
-            if (untimed.isNotEmpty()) {
-                item {
-                    Text("без времени", fontFamily = Mono, fontSize = 12.sp, color = Dim,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-                }
-                items(untimed, key = { it.key }) { renderEntry(it) }
-            }
-            item {
-                if (day.isEmpty()) Text("На этот день ничего нет.", color = Dim, modifier = Modifier.padding(20.dp))
-                Spacer(Modifier.height(90.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun DayTrack(day: List<DayEntry>, now: Int, labels: Boolean) {
-    val busy = occupied(day)
-    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(if (labels) 18.dp else 10.dp)) {
-        fun pos(min: Int) = size.width * min / DAY_MIN
-        val h = if (labels) 8.dp.toPx() else 5.dp.toPx()
-        val top = (size.height - h) / 2
-        fun bar(left: Float, width: Float, color: Color) {
-            drawRect(color, androidx.compose.ui.geometry.Offset(left, top),
-                androidx.compose.ui.geometry.Size(width, h))
-        }
-        bar(0f, size.width, Color(0xFF292929))
-        for (g in busy) bar(pos(g.from), pos(g.to - g.from).coerceAtLeast(1f), Color(0xFFCDCDCD))
-        for (hour in 1..23) bar(pos(hour * 60), 1.dp.toPx(), Color.Black)
-        if (now >= 0) {
-            val x = pos(now)
-            drawLine(Color.Black, androidx.compose.ui.geometry.Offset(x, 0f),
-                androidx.compose.ui.geometry.Offset(x, size.height), 4.dp.toPx())
-            drawLine(Color.White, androidx.compose.ui.geometry.Offset(x, 0f),
-                androidx.compose.ui.geometry.Offset(x, size.height), 2.dp.toPx())
-        }
-    }
-    if (labels) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        listOf("00", "06", "12", "18", "24").forEach {
-            Text(it, color = Dim, fontFamily = Mono, fontSize = 10.sp)
-        }
-    }
-}
-
-@Composable
-private fun DayRow(
-    entry: DayEntry,
-    active: Boolean,
-    conflictWith: List<Item>,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onEdit: () -> Unit,
-    onChangeTime: (String?) -> Unit,
-    onMoveDay: (String) -> Unit
-) {
-    val ctx = LocalContext.current
-    val x = entry.item
-    val start = x.startMin()
-    val done = entry.done
-    val oneOff = x.type == ItemType.TASK || (x.type == ItemType.EVENT && x.repeatDays.isEmpty())
-    val live = active && !done
-    val ink = if (live) Color.Black else if (done) Dim else Color.White
-    val secondary = if (live) Color.DarkGray else Color(0xFFAAAAAA)
-    Column(Modifier.padding(horizontal = 12.dp, vertical = 3.dp).background(Color(0xFF121212))) {
-        Row(Modifier.fillMaxWidth().background(if (live) Color.White else Color.Transparent)
-            .clickable(onClick = onToggle).padding(horizontal = 8.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(72.dp)) {
-                Text(if (entry.continued) "00:00" else x.time ?: "—", fontFamily = Mono,
-                    fontWeight = FontWeight.Medium, fontSize = 15.sp, color = ink)
-                if (x.durationMin != null && start != null) {
-                    Text(if (entry.continued) minToHhmm(entry.end!!) else x.endLabel(),
-                        fontFamily = Mono, fontSize = 12.sp, color = secondary)
-                }
-            }
-            Box(Modifier.width(2.dp).height(36.dp).background(if (live) ink else Line))
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                if (live) Text("сейчас", fontFamily = Mono, fontSize = 11.sp, color = secondary)
-                Text(x.title, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = ink)
-                val details = listOfNotNull(
-                    if (entry.continued) "со вчера, с ${x.time}" else x.meta(true, false),
-                    x.durationMin?.let { (if (entry.continued) "всего " else "") + hm(it.toLong()) }
-                )
-                Text(details.joinToString(" · "), fontSize = 12.sp, color = secondary)
-                if (conflictWith.isNotEmpty()) Text("Совпадает с «" + conflictWith.joinToString("», «") { it.title } + "»",
-                    fontSize = 13.sp, color = ink, fontWeight = FontWeight.Medium)
-            }
-            Text(if (done) "✓" else if (expanded) "−" else "›", fontSize = 16.sp, color = secondary)
-        }
-        if (expanded) {
-            Column(
-                Modifier.fillMaxWidth().padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (start != null) {
-                        if (start >= 15) SmallButton("−15") { onChangeTime(minToHhmm(start - 15)) }
-                        if (start + 15 < DAY_MIN) SmallButton("+15") { onChangeTime(minToHhmm(start + 15)) }
-                    }
-                    SmallButton("время") {
-                        val cur = x.time ?: "08:00"
-                        TimePickerDialog(
-                            ctx, { _, h, m -> onChangeTime(minToHhmm(h * 60 + m)) },
-                            cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
-                        ).show()
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (oneOff) {
-                        SmallButton("день") {
-                            val cur = x.date?.let { LocalDate.parse(it) } ?: LocalDate.now()
-                            DatePickerDialog(
-                                ctx, { _, y, m, d -> onMoveDay(LocalDate.of(y, m + 1, d).toString()) },
-                                cur.year, cur.monthValue - 1, cur.dayOfMonth
-                            ).show()
-                        }
-                    }
-                    SmallButton("изменить") { onEdit() }
-                }
-            }
-        }
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
-    }
-}
-
-@Composable
-fun WeekView(all: List<Item>, date: LocalDate, onDate: (LocalDate) -> Unit, onOpenDay: (LocalDate) -> Unit) {
-    val clock = plannerClock()
-    val today = clock.toLocalDate()
-    val start = weekStart(date)
-    val fmt = remember { DateTimeFormatter.ofPattern("EEE dd.MM", Locale("ru")) }
-    val rangeFmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
-
-    Column {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            SmallButton("‹") { onDate(date.minusDays(7)) }
-            Text(
-                "${start.format(rangeFmt)} – ${start.plusDays(6).format(rangeFmt)}",
-                fontFamily = Mono, fontSize = 15.sp, fontWeight = FontWeight.Medium
-            )
-            SmallButton("›") { onDate(date.plusDays(7)) }
-        }
-        HorizontalDivider(color = Line, thickness = 0.5.dp)
-        LazyColumn {
-            items(7) { i ->
-                val d = start.plusDays(i.toLong())
-                val day = dayEntries(all, d, today)
-                val conf = conflicts(day).size
-                val load = occupied(day).sumOf { it.to - it.from }
-                val info = listOfNotNull(
-                    if (day.isNotEmpty()) "${day.size} зап." else null,
-                    if (load > 0) hm(load.toLong()) else null,
-                    if (conf > 0) "пересечений: $conf" else null
-                ).joinToString(" · ")
-
-                Column(Modifier.clickable { onOpenDay(d) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Box(
-                            Modifier.then(if (d == today) Modifier.background(Color.White) else Modifier)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                d.format(fmt), fontFamily = Mono, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                color = if (d == today) Color.Black else Color.White
-                            )
-                        }
-                        Text(info, fontFamily = Mono, fontSize = 11.sp, color = Dim,
-                            modifier = Modifier.weight(1f), textAlign = TextAlign.End)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    DayTrack(day, if (d == today) clock.hour * 60 + clock.minute else -1, false)
-                    Spacer(Modifier.height(6.dp))
-                    if (day.isEmpty()) Text("пусто", fontSize = 13.sp, color = Dim)
-                    day.take(5).forEach { e ->
-                        val x = e.item
-                        Row(Modifier.padding(vertical = 1.dp)) {
-                            val range = when {
-                                e.continued -> "до ${minToHhmm(e.end!!)}"
-                                x.time == null -> "—"
-                                x.durationMin == null -> x.time
-                                else -> "${x.time}–${x.endLabel()}"
-                            }
-                            Text(range, fontFamily = Mono, fontSize = 12.sp, color = Color.LightGray, modifier = Modifier.width(112.dp))
-                            Text(
-                                x.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = if (e.done) Dim else Color.White
-                            )
-                        }
-                    }
-                    if (day.size > 5) Text("ещё ${day.size - 5}", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                }
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
-            }
-            item { Spacer(Modifier.height(90.dp)) }
-        }
-    }
-}
-
 // ---------- поиск ----------
 
 @Composable
-private fun SelChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun SelChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .then(if (selected) Modifier.background(Color.White) else Modifier.border(1.dp, Color.White))
+            .then(if (selected) Modifier.background(Look.ink) else Modifier.border(1.dp, Look.ink))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
-    ) { Text(label, fontFamily = Mono, fontSize = 11.sp, color = if (selected) Color.Black else Color.White) }
+    ) { Text(label, fontFamily = Mono, fontSize = 11.sp, color = if (selected) Look.bg else Look.ink) }
 }
 
 @Composable
@@ -1537,7 +1048,7 @@ fun SearchScreen(all: List<Item>, pad: PaddingValues, onEdit: (Item) -> Unit) {
                         typeName(x.type) + if (x.status == ItemStatus.ARCHIVED) " · в архиве" else "",
                         fontFamily = Mono, fontSize = 11.sp, color = Dim
                     )
-                    Text(x.title, fontSize = 18.sp, color = if (x.status == ItemStatus.ARCHIVED) Dim else Color.White)
+                    Text(x.title, fontSize = 18.sp, color = if (x.status == ItemStatus.ARCHIVED) Dim else Look.ink)
                     if (x.note.isNotBlank()) {
                         Text(x.note, fontSize = 12.sp, color = Dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
@@ -1558,7 +1069,7 @@ fun SearchScreen(all: List<Item>, pad: PaddingValues, onEdit: (Item) -> Unit) {
 
 // ---------- история действий ----------
 
-private fun historyLabel(e: HistoryEntry): String {
+internal fun historyLabel(e: HistoryEntry): String {
     val base = when (e.action) {
         "create" -> "создано"
         "update" -> "изменено"
@@ -1585,8 +1096,8 @@ fun HistoryScreen(repo: ItemRepository, items: List<Item>, pad: PaddingValues, o
             Button(
                 onClick = onUndo,
                 enabled = entries.any { !it.reverted && it.action in undoable },
-                shape = RectangleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                shape = Look.shape,
+                colors = ButtonDefaults.buttonColors(containerColor = Look.ink, contentColor = Look.bg)
             ) { Text("Отменить последнее действие") }
             Spacer(Modifier.height(8.dp))
         }
@@ -1599,12 +1110,12 @@ fun HistoryScreen(repo: ItemRepository, items: List<Item>, pad: PaddingValues, o
                             Text(time, fontFamily = Mono, fontSize = 11.sp, color = Dim, modifier = Modifier.width(88.dp))
                             Text(
                                 historyLabel(e), fontFamily = Mono, fontSize = 11.sp,
-                                color = if (e.reverted) Dim else Color.White
+                                color = if (e.reverted) Dim else Look.ink
                             )
                         }
                         Text(
                             e.title.ifBlank { "—" }, fontSize = 16.sp,
-                            color = if (e.reverted) Dim else Color.White
+                            color = if (e.reverted) Dim else Look.ink
                         )
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
@@ -1632,14 +1143,14 @@ fun SplashOverlay(onDone: () -> Unit) {
         onDone()
     }
     AnimatedVisibility(visible = visible, exit = fadeOut(tween(300))) {
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(Look.bg), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.width(220.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     repeat(5) { i ->
                         val bg by animateColorAsState(
-                            if (i < step) Color.White else Color.Transparent, tween(150), label = "splash"
+                            if (i < step) Look.ink else Color.Transparent, tween(150), label = "splash"
                         )
-                        Box(Modifier.weight(1f).height(18.dp).background(bg).border(1.dp, Color.White))
+                        Box(Modifier.weight(1f).height(18.dp).background(bg).border(1.dp, Look.ink))
                     }
                 }
                 Spacer(Modifier.height(20.dp))
@@ -1652,7 +1163,7 @@ fun SplashOverlay(onDone: () -> Unit) {
 // ---------- график экранного времени за неделю ----------
 
 @Composable
-private fun ScreenTimeChart(ctx: Context, tick: Int) {
+internal fun ScreenTimeChart(ctx: Context, tick: Int) {
     val days = remember(tick) { ScreenTime.lastDays(ctx, 7) }
     val maxMin = (days.maxOfOrNull { it.second } ?: 0L).coerceAtLeast(1L)
     val avg = if (days.isEmpty()) 0L else days.sumOf { it.second } / days.size
@@ -1661,7 +1172,7 @@ private fun ScreenTimeChart(ctx: Context, tick: Int) {
     Row(Modifier.fillMaxWidth().height(70.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
         days.forEach { (_, m) ->
             val h = if (m == 0L) 2.dp else (66f * m / maxMin).dp
-            Box(Modifier.weight(1f).height(h).background(if (m == 0L) Line else Color.White))
+            Box(Modifier.weight(1f).height(h).background(if (m == 0L) Line else Look.ink))
         }
     }
     Spacer(Modifier.height(4.dp))
@@ -1671,320 +1182,6 @@ private fun ScreenTimeChart(ctx: Context, tick: Int) {
                 DAY_LABELS[d.dayOfWeek.value - 1], fontFamily = Mono, fontSize = 10.sp, color = Dim,
                 textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
             )
-        }
-    }
-}
-
-// ---------- аналитика ----------
-
-@Composable
-private fun ActivityBars(days: List<DayPoint>, period: Int) {
-    val step = if (period > 30) 7 else 1
-    val values = days.chunked(step).map { c -> c.sumOf { it.done } }
-    val labels = if (period == 7) days.map { DAY_LABELS[it.date.dayOfWeek.value - 1] } else emptyList()
-    val max = (values.maxOrNull() ?: 0).coerceAtLeast(1)
-    Row(
-        Modifier.fillMaxWidth().height(96.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (values.size > 14) 2.dp else 6.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        values.forEach { v ->
-            val h = if (v == 0) 2.dp else (92f * v / max).dp
-            Box(Modifier.weight(1f).height(h).background(if (v == 0) Line else Color.White))
-        }
-    }
-    if (labels.isNotEmpty()) {
-        Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            labels.forEach { l ->
-                Text(
-                    l, fontFamily = Mono, fontSize = 10.sp, color = Dim,
-                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun AnalyticsScreen(all: List<Item>, pad: PaddingValues) {
-    var period by remember { mutableStateOf(7) }
-    val data = remember(all, period) { analytics(all, period) }
-    val pct = if (data.scheduledTotal == 0) 0 else (data.doneTotal * 100f / data.scheduledTotal).roundToInt()
-    val fmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
-
-    LazyColumn(Modifier.padding(pad)) {
-        item {
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                Text("Аналитика", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(7, 30, 90).forEach { n -> Chip("$n дн", period == n, 12.sp) { period = n } }
-                }
-                Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    StatCell("выполнено", "${data.doneTotal}")
-                    StatCell("выполнение", "$pct%")
-                    StatCell("время дел", hm(data.doneMinutes))
-                }
-                Spacer(Modifier.height(22.dp))
-                Text(
-                    if (period > 30) "активность по неделям" else "активность по дням",
-                    fontFamily = Mono, fontSize = 11.sp, color = Dim
-                )
-                Spacer(Modifier.height(8.dp))
-                ActivityBars(data.days, period)
-                data.bestDay?.let {
-                    Spacer(Modifier.height(10.dp))
-                    Text("лучший день: ${it.date.format(fmt)} · ${it.done} дел", fontFamily = Mono, fontSize = 12.sp, color = Dim)
-                }
-
-                Spacer(Modifier.height(22.dp))
-                Text("задачи", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                Spacer(Modifier.height(4.dp))
-                Text("выполнено ${data.tasksDone} · просрочено ${data.tasksOverdue}", fontSize = 16.sp)
-
-                Spacer(Modifier.height(22.dp))
-                Text("привычки", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                if (data.habitRates.isEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Пока нет привычек.", color = Dim)
-                }
-            }
-        }
-        items(data.habitRates, key = { it.item.id }) { r ->
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(r.item.title, fontSize = 16.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        if (r.scheduled == 0) "—" else "${r.done}/${r.scheduled} · ${(r.done * 100f / r.scheduled).roundToInt()}%",
-                        fontFamily = Mono, fontSize = 12.sp, color = Dim
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Segments(
-                    10, if (r.scheduled == 0) 0 else (r.done * 10f / r.scheduled).roundToInt(),
-                    height = 6.dp, gap = 3.dp
-                )
-            }
-        }
-        item { Spacer(Modifier.height(40.dp)) }
-    }
-}
-
-// ---------- ассистент на главном экране ----------
-
-@Composable
-private fun ChatBubble(m: ChatLine, onUndo: () -> Unit) {
-    if (m.role == ChatRole.User) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.End) {
-            Box(Modifier.widthIn(max = 280.dp).border(1.dp, Color.White).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(m.text, fontSize = 15.sp)
-            }
-        }
-    } else {
-        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-            Text(m.text, fontSize = 15.sp)
-            m.actions.forEach { Text("· $it", fontFamily = Mono, fontSize = 12.sp, color = Dim) }
-            if (m.undoCount > 0) {
-                Spacer(Modifier.height(6.dp))
-                SmallButton("отменить") { onUndo() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConfirmCard(p: PendingAction, onYes: () -> Unit, onNo: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).border(1.dp, Color.White).padding(14.dp)) {
-        Text("Удалить «${p.title}»?", fontSize = 16.sp)
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.background(Color.White).clickable(onClick = onYes).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text("Да, удалить", fontFamily = Mono, fontSize = 12.sp, color = Color.Black)
-            }
-            SmallButton("Нет") { onNo() }
-        }
-    }
-}
-
-@Composable
-fun AssistantHero(a: AssistantController, name: String, date: String, remaining: Int, modifier: Modifier = Modifier) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val owner = LocalLifecycleOwner.current
-    var input by remember { mutableStateOf("") }
-    var recording by remember { mutableStateOf(false) }
-    var transcribing by remember { mutableStateOf(false) }
-    val recorder = remember { VoiceRecorder(ctx) }
-    val scroll = rememberScrollState()
-    val hour = LocalTime.now().hour
-    val greeting = when (hour) {
-        in 5..11 -> "Доброе утро"
-        in 12..17 -> "Добрый день"
-        in 18..22 -> "Добрый вечер"
-        else -> "Доброй ночи"
-    }
-    LaunchedEffect(a.messages.size, a.busy, a.pending) { scroll.animateScrollTo(scroll.maxValue) }
-    // live не должен слушать, когда приложение свёрнуто или экран закрыт
-    DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) a.stopLive() }
-        owner.lifecycle.addObserver(obs)
-        onDispose {
-            owner.lifecycle.removeObserver(obs)
-            recorder.stop()
-            a.stopLive()
-        }
-    }
-
-    fun toast(s: String) { Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show() }
-
-    fun submit() {
-        if (input.isNotBlank() && !a.busy) {
-            a.send(input.trim())
-            input = ""
-        }
-    }
-
-    fun startRecording() {
-        Speaker.stop()
-        recording = recorder.start()
-        if (!recording) toast("Не удалось включить микрофон")
-    }
-
-    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startRecording() else toast("Без разрешения на микрофон голос не работает")
-    }
-    val livePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) a.startLive() else toast("Без разрешения на микрофон live не работает")
-    }
-
-    fun stopAndSend() {
-        recording = false
-        val file = recorder.stop()
-        if (file == null) {
-            toast("Слишком коротко, попробуй ещё раз")
-            return
-        }
-        transcribing = true
-        scope.launch {
-            val r = Whisper.transcribe(ctx, file)
-            transcribing = false
-            r.onSuccess { text ->
-                if (text.isBlank()) toast("Не расслышала, повтори") else a.send(text, spoken = true)
-            }.onFailure { e -> toast(e.message ?: "Ошибка распознавания") }
-        }
-    }
-
-    fun onMic() {
-        if (a.busy || transcribing) return
-        when {
-            recording -> stopAndSend()
-            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> startRecording()
-            else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    fun toggleLive() {
-        when {
-            a.liveOn -> a.stopLive()
-            recording || transcribing -> toast("Сначала закончи обычную запись")
-            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> a.startLive()
-            else -> livePermission.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    LaunchedEffect(VoiceRequest.pending) {
-        if (VoiceRequest.pending) { VoiceRequest.pending = false; if (!a.liveOn) toggleLive() }
-    }
-    val status = when {
-        recording -> "● слушаю… нажми ещё раз, чтобы отправить"
-        transcribing || a.liveWorking -> "распознаю…"
-        a.liveOn && a.liveHearing -> "● слышу"
-        a.liveOn && a.busy -> "думаю…"
-        a.liveOn -> "● live: говори, я слушаю"
-        else -> null
-    }
-
-    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Spacer(Modifier.height(8.dp))
-        var mode by remember { mutableStateOf(Modes.selected(ctx)) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Text(
-                greeting + if (name.isNotBlank()) ", $name" else "",
-                fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp,
-                modifier = Modifier.weight(1f)
-            )
-            SmallButton(mode.short) {
-                val next = Modes.next(mode)
-                mode = next
-                Modes.set(ctx, next)
-                toast("Режим: " + next.label.lowercase())
-            }
-        }
-        if (a.messages.isEmpty()) {
-            Text("С чего начнём?", fontSize = 26.sp, color = Dim, letterSpacing = (-1).sp)
-        }
-        Spacer(Modifier.height(8.dp))
-
-        if (a.messages.isEmpty() && !a.busy && a.pending == null) {
-            Spacer(Modifier.height(18.dp))
-        } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-            a.messages.forEachIndexed { i, msg -> ChatBubble(msg) { a.undoLine(i) } }
-            if (a.busy && !a.liveOn) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
-            a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
-        }
-
-        if (status != null) {
-            Text(status, fontFamily = Mono, fontSize = 12.sp, color = Dim, modifier = Modifier.padding(vertical = 4.dp))
-            GigaVoiceWave(recording || a.liveHearing)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                input, { input = it },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFF171717),
-                    unfocusedContainerColor = Color(0xFF171717),
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedBorderColor = Dim
-                ),
-                placeholder = { Text("Спроси или поручи") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { submit() }),
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier.size(52.dp).background(Color.White).clickable {
-                    when {
-                        a.liveOn -> a.stopLive()
-                        recording || input.isBlank() -> onMic()
-                        else -> submit()
-                    }
-                },
-                contentAlignment = Alignment.Center
-            ) {
-                val icon = when {
-                    a.liveOn || recording -> R.drawable.ic_stop
-                    input.isBlank() -> R.drawable.ic_mic
-                    else -> R.drawable.ic_send
-                }
-                Icon(
-                    painterResource(icon),
-                    contentDescription = if (a.liveOn || recording) "Остановить" else if (input.isBlank()) "Микрофон" else "Отправить",
-                    tint = Color.Black, modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("осталось  $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
-            SmallButton(if (a.liveOn) "live: стоп" else "live") { toggleLive() }
-            Text(date, fontFamily = Mono, fontSize = 12.sp, color = Dim)
         }
     }
 }
@@ -2045,8 +1242,8 @@ fun AssistantSettingsSection(ctx: Context) {
                 status = "проверяю…"
                 scope.launch { status = settings.test() }
             },
-            shape = RectangleShape,
-            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            shape = Look.shape,
+            colors = ButtonDefaults.buttonColors(containerColor = Look.ink, contentColor = Look.bg)
         ) { Text("Проверить связь") }
         Spacer(Modifier.width(12.dp))
         status?.let { Text(it, fontFamily = Mono, fontSize = 12.sp, color = Dim, modifier = Modifier.weight(1f)) }
@@ -2071,16 +1268,16 @@ fun AssistantSettingsSection(ctx: Context) {
 }
 
 @Composable
-private fun SelRow(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun SelRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            Modifier.size(20.dp).then(if (selected) Modifier.background(Color.White) else Modifier.border(1.5.dp, Color.White)),
+            Modifier.size(20.dp).then(if (selected) Modifier.background(Look.ink) else Modifier.border(1.5.dp, Look.ink)),
             contentAlignment = Alignment.Center
         ) {
-            if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+            if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = Look.bg, modifier = Modifier.size(16.dp))
         }
         Spacer(Modifier.width(14.dp))
         Text(label, fontSize = 16.sp)
@@ -2118,8 +1315,8 @@ fun VoiceSettingsSection(ctx: Context) {
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = { Speaker.speak(ctx, "Добрый вечер. Завтра в пятнадцать ноль-ноль у вас математика на один час.") },
-            shape = RectangleShape,
-            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            shape = Look.shape,
+            colors = ButtonDefaults.buttonColors(containerColor = Look.ink, contentColor = Look.bg)
         ) { Text("Проверить голос") }
         VoiceTuning(ctx)
     }
@@ -2146,7 +1343,7 @@ fun CardSettingsSection(ctx: Context) {
 // ---------- режим работы и настройка озвучки ----------
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 16.sp)
@@ -2157,7 +1354,7 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
 }
 
 @Composable
-private fun TimeButton(label: String, value: String, onPick: (String) -> Unit) {
+internal fun TimeButton(label: String, value: String, onPick: (String) -> Unit) {
     val ctx = LocalContext.current
     OutlinedButton(
         onClick = {
@@ -2166,8 +1363,8 @@ private fun TimeButton(label: String, value: String, onPick: (String) -> Unit) {
                 value.substring(0, 2).toInt(), value.substring(3, 5).toInt(), true
             ).show()
         },
-        shape = RectangleShape,
-        border = BorderStroke(1.dp, Color.White)
+        shape = Look.shape,
+        border = BorderStroke(1.dp, Look.ink)
     ) { Text("$label $value", fontFamily = Mono) }
 }
 
@@ -2228,397 +1425,8 @@ fun VoiceTuning(ctx: Context) {
                 10_000
             )
         },
-        shape = RectangleShape,
-        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+        shape = Look.shape,
+        colors = ButtonDefaults.buttonColors(containerColor = Look.ink, contentColor = Look.bg)
     ) { Text("Проверить через 10 секунд") }
 }
 
-// ---------- редактор: все типы, периодичность, приоритет, длительность, категория, быстрые действия ----------
-
-enum class QuickAction { TOMORROW, POSTPONE, RESTORE, ARCHIVE }
-
-private enum class RepeatMode { DAILY, DAYS, INTERVAL }
-
-@Composable
-private fun CatChip(label: String, onClick: () -> Unit) {
-    Box(
-        Modifier.border(1.dp, Line).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp)
-    ) { Text("#$label", fontFamily = Mono, fontSize = 12.sp) }
-}
-
-@Composable
-fun ItemDialog(
-    initial: Item?,
-    defaultType: ItemType,
-    defaultDate: String?,
-    goals: List<Item>,
-    categories: List<String>,
-    onDismiss: () -> Unit,
-    onSave: (Item) -> Unit,
-    onDelete: (Item) -> Unit,
-    onQuick: (QuickAction, Item) -> Unit,
-    onStats: (Item) -> Unit
-) {
-    val ctx = LocalContext.current
-    var type by remember { mutableStateOf(initial?.type ?: defaultType) }
-    var title by remember { mutableStateOf(initial?.title ?: "") }
-    var note by remember { mutableStateOf(initial?.note ?: "") }
-    var category by remember { mutableStateOf(initial?.category ?: "") }
-    var priority by remember { mutableStateOf(initial?.priority ?: 0) }
-    var endTime by remember {
-        mutableStateOf(initial?.takeIf { it.durationMin != null && it.time != null }?.let { minToHhmm(it.endMin() ?: 0) })
-    }
-    var time by remember { mutableStateOf(initial?.time) }
-    var date by remember { mutableStateOf(if (initial == null) defaultDate else initial.date) }
-    var days by remember { mutableStateOf(initial?.repeatDays ?: emptySet()) }
-    var goalId by remember { mutableStateOf(initial?.goalId) }
-    var goalMenu by remember { mutableStateOf(false) }
-    var repeatMode by remember {
-        mutableStateOf(
-            when {
-                initial?.intervalDays != null -> RepeatMode.INTERVAL
-                initial != null && initial.type == ItemType.HABIT && initial.repeatDays.isNotEmpty() -> RepeatMode.DAYS
-                else -> RepeatMode.DAILY
-            }
-        )
-    }
-    var interval by remember { mutableStateOf(initial?.intervalDays ?: 2) }
-    var needsCheck by remember { mutableStateOf(initial?.needsCheck ?: (defaultType != ItemType.EVENT)) }
-    var checkTouched by remember { mutableStateOf(false) }
-    var remindMin by remember { mutableStateOf(initial?.remindMin) }
-    var remindAt by remember { mutableStateOf(initial?.remindAt) }
-
-    // событие должно быть привязано к дате или к дням недели, иначе оно нигде не появится
-    val t0 = time
-    val e0 = endTime
-    val span = if (t0 != null && e0 != null) durationBetween(t0, e0) else null
-    val endOk = e0 == null || t0 == null || span != null
-    val canSave = title.isNotBlank() && endOk && (type != ItemType.EVENT || date != null || days.isNotEmpty())
-    val showDate = type != ItemType.HABIT || repeatMode == RepeatMode.INTERVAL
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Новая запись" else "Изменить") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ItemType.values().forEach { t ->
-                        Chip(typeName(t), type == t, 10.sp) {
-                            type = t
-                            if (!checkTouched && initial == null) needsCheck = (t != ItemType.EVENT)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    title, { title = it }, label = { Text("Название") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    note, { note = it }, label = { Text("Примечание") },
-                    minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    category, { category = it }, label = { Text("Категория") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                val suggestions = categories.filter { it != category }.take(8)
-                if (suggestions.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        suggestions.forEach { c -> CatChip(c) { category = c } }
-                    }
-                }
-
-                if (type != ItemType.GOAL) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("отметка", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Chip("нужна галочка", needsCheck, 11.sp) { needsCheck = true; checkTouched = true }
-                        Chip("фиксированное", !needsCheck, 11.sp) { needsCheck = false; checkTouched = true }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        if (needsCheck) "Нужно сделать и отметить: идёт в счётчик и статистику."
-                        else "Просто стоит в расписании: без галочки, в статистику не входит.",
-                        fontSize = 12.sp, color = Dim
-                    )
-                }
-                if (type == ItemType.TASK) {
-                Spacer(Modifier.height(16.dp))
-                Text("приоритет", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("нет", "!", "!!", "!!!").forEachIndexed { i, l ->
-                        Chip(l, priority == i, 12.sp) { priority = i }
-                    }
-                }
-                }
-
-                if (type != ItemType.GOAL) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("время (необязательно)", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = {
-                                val cur = time ?: "08:00"
-                                TimePickerDialog(
-                                    ctx, { _, h, m -> time = minToHhmm(h * 60 + m) },
-                                    cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
-                                ).show()
-                            },
-                            shape = RectangleShape,
-                            border = BorderStroke(1.dp, Color.White)
-                        ) { Text(time ?: "не задано", fontFamily = Mono) }
-                        if (time != null) TextButton(onClick = { time = null; endTime = null }) { Text("убрать") }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text("время окончания (необязательно)", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = {
-                                val st = time
-                                val cur = endTime ?: st?.let { minToHhmm(hhmmToMin(it) + 60) } ?: "09:00"
-                                TimePickerDialog(
-                                    ctx, { _, h, m -> endTime = minToHhmm(h * 60 + m) },
-                                    cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
-                                ).show()
-                            },
-                            enabled = time != null,
-                            shape = RectangleShape,
-                            border = BorderStroke(1.dp, Color.White)
-                        ) { Text(endTime ?: "не задано", fontFamily = Mono) }
-                        if (endTime != null) TextButton(onClick = { endTime = null }) { Text("убрать") }
-                    }
-                    if (time == null) {
-                        Text("сначала укажи время начала", fontSize = 12.sp, color = Dim)
-                    } else if (!endOk) {
-                        Text("Начало и окончание совпадают", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    } else if (span != null && t0 != null && e0 != null) {
-                        val suffix = if (hhmmToMin(e0) < hhmmToMin(t0)) " · окончание на следующий день" else ""
-                        Text(hm(span.toLong()) + suffix, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-
-                if (type != ItemType.GOAL) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("напоминание", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Spacer(Modifier.height(6.dp))
-                    listOf(
-                        listOf<Pair<Int?, String>>(null to "обычное", -1 to "нет", 0 to "в начале", 5 to "за 5", 10 to "за 10"),
-                        listOf<Pair<Int?, String>>(15 to "за 15", 30 to "за 30", 60 to "за 1 ч", 120 to "за 2 ч", 1440 to "за 1 д")
-                    ).forEach { rowOptions ->
-                        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            rowOptions.forEach { (v, l) ->
-                                Chip(l, remindAt == null && remindMin == v, 10.sp) { remindMin = v; remindAt = null }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text("или в точное время дня", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = {
-                                val cur = remindAt ?: time ?: "09:00"
-                                TimePickerDialog(
-                                    ctx, { _, h, m -> remindAt = minToHhmm(h * 60 + m); remindMin = null },
-                                    cur.substring(0, 2).toInt(), cur.substring(3, 5).toInt(), true
-                                ).show()
-                            },
-                            shape = RectangleShape,
-                            border = BorderStroke(1.dp, Color.White)
-                        ) { Text(remindAt ?: "не задано", fontFamily = Mono) }
-                        if (remindAt != null) TextButton(onClick = { remindAt = null }) { Text("убрать") }
-                    }
-                    val st = time
-                    val rm = remindMin
-                    Text(
-                        when {
-                            remindAt != null -> "напомнит в $remindAt в день дела"
-                            rm == -1 -> "напоминаний не будет"
-                            st == null -> "нет времени начала: напомнить можно только в точное время дня"
-                            rm == null -> if (needsCheck) "обычное: в момент начала" else "обычное: за 10 минут до начала"
-                            rm == 0 -> "в момент начала"
-                            else -> "за ${Reminders.leadText(rm)} до начала"
-                        },
-                        fontSize = 12.sp, color = Dim
-                    )
-                }
-
-                if (showDate) {
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        when (type) {
-                            ItemType.HABIT -> "начало отсчёта (по умолчанию сегодня)"
-                            ItemType.TASK -> "срок (без срока задача попадёт в Inbox)"
-                            ItemType.GOAL -> "срок (необязательно)"
-                            else -> "дата"
-                        },
-                        fontFamily = Mono, fontSize = 11.sp, color = Dim
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = {
-                                val cur = date?.let { LocalDate.parse(it) } ?: LocalDate.now()
-                                DatePickerDialog(
-                                    ctx, { _, y, m, d -> date = LocalDate.of(y, m + 1, d).toString() },
-                                    cur.year, cur.monthValue - 1, cur.dayOfMonth
-                                ).show()
-                            },
-                            shape = RectangleShape,
-                            border = BorderStroke(1.dp, Color.White)
-                        ) { Text(date?.let { dateShort(it) } ?: "не задана", fontFamily = Mono) }
-                        if (date != null) TextButton(onClick = { date = null }) { Text("убрать") }
-                    }
-                }
-
-                if (type == ItemType.HABIT) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("периодичность", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Chip("каждый день", repeatMode == RepeatMode.DAILY, 10.sp) { repeatMode = RepeatMode.DAILY }
-                        Chip("по дням", repeatMode == RepeatMode.DAYS, 10.sp) { repeatMode = RepeatMode.DAYS }
-                        Chip("каждые N дн", repeatMode == RepeatMode.INTERVAL, 10.sp) { repeatMode = RepeatMode.INTERVAL }
-                    }
-                    if (repeatMode == RepeatMode.DAYS) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            DAY_LABELS.forEachIndexed { i, label ->
-                                val d = i + 1
-                                Chip(label, d in days, 12.sp) { days = if (d in days) days - d else days + d }
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            if (days.isEmpty()) "выбери дни, иначе привычка будет каждый день" else "только по выбранным дням",
-                            fontSize = 12.sp, color = Dim
-                        )
-                    }
-                    if (repeatMode == RepeatMode.INTERVAL) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(2, 3, 4, 5, 7, 10, 14).forEach { n ->
-                                Chip("$n", interval == n, 12.sp) { interval = n }
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "раз в $interval дн, начиная с " + (date?.let { dateShort(it) } ?: "сегодня"),
-                            fontSize = 12.sp, color = Dim
-                        )
-                    }
-                }
-
-                if (type == ItemType.EVENT) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("повтор по дням", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        DAY_LABELS.forEachIndexed { i, label ->
-                            val d = i + 1
-                            Chip(label, d in days, 12.sp) { days = if (d in days) days - d else days + d }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        if (days.isEmpty()) "разовое: в указанную дату" else "повторяется по выбранным дням",
-                        fontSize = 12.sp, color = Dim
-                    )
-                }
-
-                if (type != ItemType.GOAL && goals.isNotEmpty()) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("цель", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                    Box {
-                        OutlinedButton(
-                            onClick = { goalMenu = true },
-                            shape = RectangleShape,
-                            border = BorderStroke(1.dp, Color.White)
-                        ) { Text(goals.firstOrNull { it.id == goalId }?.title ?: "без цели", maxLines = 1) }
-                        DropdownMenu(expanded = goalMenu, onDismissRequest = { goalMenu = false }) {
-                            DropdownMenuItem(text = { Text("без цели") }, onClick = { goalId = null; goalMenu = false })
-                            goals.forEach { g ->
-                                DropdownMenuItem(text = { Text(g.title) }, onClick = { goalId = g.id; goalMenu = false })
-                            }
-                        }
-                    }
-                }
-
-                if (initial != null) {
-                    Spacer(Modifier.height(12.dp))
-                    val canTomorrow = (initial.type == ItemType.TASK) ||
-                        (initial.type == ItemType.EVENT && initial.repeatDays.isEmpty())
-                    Row {
-                        if (canTomorrow) TextButton(onClick = { onQuick(QuickAction.TOMORROW, initial) }) { Text("На завтра") }
-                        if (initial.status == ItemStatus.POSTPONED) {
-                            TextButton(onClick = { onQuick(QuickAction.RESTORE, initial) }) { Text("Вернуть") }
-                        } else {
-                            TextButton(onClick = { onQuick(QuickAction.POSTPONE, initial) }) {
-                                Text(if (initial.type == ItemType.HABIT) "Пауза" else "Отложить")
-                            }
-                        }
-                        if (initial.type == ItemType.HABIT) {
-                            TextButton(onClick = { onStats(initial) }) { Text("Статистика") }
-                        }
-                    }
-                    Row {
-                        if (initial.status == ItemStatus.ARCHIVED) {
-                            TextButton(onClick = { onQuick(QuickAction.RESTORE, initial) }) { Text("Из архива") }
-                        } else {
-                            TextButton(onClick = { onQuick(QuickAction.ARCHIVE, initial) }) { Text("В архив") }
-                        }
-                        TextButton(onClick = { onDelete(initial) }) { Text("Удалить") }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = canSave,
-                onClick = {
-                    val base = initial ?: Item(id = UUID.randomUUID().toString(), title = "")
-                    val tS = time
-                    val tE = endTime
-                    val durationOut: Int? = when {
-                        type == ItemType.GOAL -> null
-                        tS != null && tE != null -> span
-                        tS != null -> null
-                        else -> initial?.takeIf { it.time == null }?.durationMin
-                    }
-                    val habitInterval = type == ItemType.HABIT && repeatMode == RepeatMode.INTERVAL
-                    onSave(
-                        base.copy(
-                            type = type,
-                            title = title.trim(),
-                            note = note.trim(),
-                            category = category.trim(),
-                            priority = if (type == ItemType.TASK) priority else 0,
-                            needsCheck = if (type == ItemType.GOAL) true else needsCheck,
-                            remindMin = if (type == ItemType.GOAL) null else remindMin,
-                            remindAt = if (type == ItemType.GOAL) null else remindAt,
-                            durationMin = durationOut,
-                            time = if (type == ItemType.GOAL) null else time,
-                            date = when {
-                                type == ItemType.HABIT -> if (habitInterval) (date ?: LocalDate.now().toString()) else null
-                                else -> date
-                            },
-                            repeatDays = when (type) {
-                                ItemType.HABIT -> if (repeatMode == RepeatMode.DAYS && days.size < 7) days else emptySet()
-                                ItemType.EVENT -> days
-                                else -> emptySet()
-                            },
-                            intervalDays = if (habitInterval) interval else null,
-                            goalId = if (type == ItemType.GOAL) null else goalId
-                        )
-                    )
-                }
-            ) { Text(if (initial == null) "Добавить" else "Сохранить") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
-    )
-}

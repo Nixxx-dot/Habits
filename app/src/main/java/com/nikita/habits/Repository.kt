@@ -120,7 +120,7 @@ class ItemRepository private constructor(private val ctx: Context) {
     /** Отправляет в архив все выполненные записи. Возвращает их число. */
     @Synchronized fun archiveCompleted(source: String = "user"): Int {
         val ids = items.filter { it.status == ItemStatus.DONE }.map { it.id }
-        ids.forEach { setStatus(it, ItemStatus.ARCHIVED, source) }
+        batch { ids.forEach { setStatus(it, ItemStatus.ARCHIVED, source) } }
         return ids.size
     }
 
@@ -237,7 +237,18 @@ class ItemRepository private constructor(private val ctx: Context) {
         persist()
     }
 
+    private var batchDepth=0
+    private var dirty=false
+    @Synchronized fun batch(block:()->Unit) {
+        batchDepth++
+        try { block() } finally {
+            batchDepth--
+            if(batchDepth==0 && dirty){dirty=false;persist()}
+        }
+    }
+
     private fun persist() {
+        if(batchDepth>0){dirty=true;return}
         val out = file.startWrite()
         try {
             out.write(snapshot().toString().toByteArray(Charsets.UTF_8))

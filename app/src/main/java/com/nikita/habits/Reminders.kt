@@ -59,7 +59,7 @@ object Reminders {
         return null
     }
 
-    private fun setAlarm(ctx: Context, at: Long, p: PendingIntent) {
+    internal fun setAlarm(ctx: Context, at: Long, p: PendingIntent) {
         val am = ctx.getSystemService(AlarmManager::class.java)
         if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
             am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p)

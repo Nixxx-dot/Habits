@@ -1,0 +1,211 @@
+package com.nikita.habits
+
+import android.os.Handler
+import android.os.Looper
+import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.roundToInt
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityEvent
+
+object FocusLog {
+    fun current(c:Context):JSONObject? = runCatching{ JSONObject(c.getSharedPreferences("runtime",0).getString("focus","")!!) }.getOrNull()
+    fun start(c:Context,x:Item?){
+        if(current(c)!=null)return
+        val session=JSONObject().put("title",x?.title?:"Свободный фокус")
+            .put("category",x?.category?.takeIf{it.isNotBlank()}?:"Без категории")
+            .put("start",System.currentTimeMillis())
+        c.getSharedPreferences("runtime",0).edit().putString("focus",session.toString()).apply()
+    }
+    fun entries(c:Context)=runCatching{JSONArray(prefs(c).getString("sessions","[]")!!)}.getOrDefault(JSONArray())
+    fun stop(c:Context,save:Boolean){
+        val x=current(c)?:return
+        if(save){
+            val a=entries(c)
+            a.put(x.put("end",System.currentTimeMillis()))
+            while(a.length()>1000)a.remove(0)
+            prefs(c).edit().putString("sessions",a.toString()).apply()
+        }
+        c.getSharedPreferences("runtime",0).edit().remove("focus").apply()
+    }
+    fun totals(c:Context,days:Int):Map<String,Long>{
+        val zone=ZoneId.systemDefault()
+        val from=LocalDate.now().minusDays(days-1L).atStartOfDay(zone).toInstant().toEpochMilli()
+        val a=entries(c)
+        val out=mutableMapOf<String,Long>()
+        for(i in 0 until a.length()){
+            val o=a.optJSONObject(i)?:continue
+            val key=o.optString("category")
+            val diff=minOf(System.currentTimeMillis(),o.optLong("end"))-maxOf(from,o.optLong("start"))
+            if(diff>0)out[key]=(out[key]?:0L)+diff
+        }
+        return out
+    }
+}
+@Composable fun FocusPage(all:List<Item>,pad:PaddingValues){
+    val c=LocalContext.current
+    var tick by remember{mutableLongStateOf(System.currentTimeMillis())}
+    var run by remember{mutableStateOf(FocusLog.current(c))}
+    LaunchedEffect(run){while(run!=null){tick=System.currentTimeMillis();delay(1000)}}
+    LazyColumn(Modifier.padding(pad).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        item{Text("Фокус",fontSize=34.sp)}
+        val active=run
+        if(active!=null)item{
+            val sec=((tick-active.optLong("start"))/1000).coerceAtLeast(0)
+            Text(active.optString("title"),fontSize=24.sp)
+            Text(String.format("%02d:%02d:%02d",sec/3600,sec/60%60,sec%60),fontFamily=Mono,fontSize=40.sp,color=Look.ink)
+            Text("Таймер идёт до остановки, в том числе при закрытом приложении.",color=Dim)
+            Button({FocusLog.stop(c,true);run=null}){Text("Завершить и записать")}
+            TextButton({FocusLog.stop(c,false);run=null}){Text("Остановить без записи")}
+        }else{
+            item{
+                Text("Выбери дело для учёта времени. Отметка выполнения остаётся ручной.",color=Dim)
+                Button({FocusLog.start(c,null);run=FocusLog.current(c)}){Text("Свободный фокус")}
+            }
+            items(dayEntries(all,LocalDate.now()).filter{!it.done}){e->
+                PermRow(e.timeLabel+"  "+e.item.title){FocusLog.start(c,e.item);run=FocusLog.current(c)}
+            }
+        }
+        item{TimeReport(all,1)}
+        val log=FocusLog.entries(c)
+        items(minOf(20,log.length())){i->
+            val o=log.optJSONObject(log.length()-1-i)
+            if(o!=null)Text(o.optString("title")+" · "+((o.optLong("end")-o.optLong("start"))/60_000)+" мин",color=Dim)
+        }
+    }
+}
+@Composable fun TimeReport(all:List<Item>,days:Int){
+    val c=LocalContext.current
+    val date=LocalDate.now()
+    val plan=remember(all,days,date){
+        val result=mutableMapOf<String,Long>()
+        repeat(days){n->
+            for(e in dayEntries(all,date.minusDays(n.toLong()),date)){
+                val x=e.item
+                if(x.durationMin==null || e.start==null)continue
+                val cat=x.category.ifBlank{"Без категории"}
+                result[cat]=(result[cat]?:0L)+e.end!!-e.start
+            }
+        }
+        result
+    }
+    val actual=FocusLog.totals(c,days)
+    Column(Modifier.padding(vertical=12.dp).fillMaxWidth().tile().padding(14.dp)){
+        Text("План и факт · ${days} дн",fontSize=19.sp)
+        Text("План по записям · факт по завершённым таймерам",color=Dim,fontSize=12.sp)
+        for(cat in plan.keys+actual.keys){
+            val a=plan[cat]?:0L
+            val b=(actual[cat]?:0L)/60000
+            Text(cat,Modifier.padding(top=10.dp))
+            Text(hm(a)+"  /  "+hm(b),fontFamily=Mono,color=Look.ink)
+            LinearProgressIndicator(progress={ (b.toFloat()/maxOf(1L,a,b)) },modifier=Modifier.fillMaxWidth())
+        }
+    }
+}
+class FocusGuard:AccessibilityService(){
+    override fun onAccessibilityEvent(e:AccessibilityEvent?){
+        val pkg=e?.packageName?.toString()?:return
+        if(pkg==packageName || pkg=="com.android.settings" || pkg=="com.android.systemui")return
+        val settings=getSharedPreferences("runtime",0)
+        if(!settings.getBoolean("guard",false)||pkg !in settings.getStringSet("apps",emptySet())!!)return
+        if(FocusLog.current(this)!=null && !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked)
+            performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+    override fun onInterrupt(){}
+}
+@Composable fun BlockPage(pad:PaddingValues){
+    val c=LocalContext.current
+    val p=c.getSharedPreferences("runtime",0)
+    var enabled by remember{mutableStateOf(p.getBoolean("guard",false))}
+    var selected by remember{mutableStateOf(p.getStringSet("apps",emptySet())!!.toSet())}
+    val apps=remember{
+        val pm=c.packageManager
+        val skip=pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),0).map{it.activityInfo.packageName}+
+            listOf(c.packageName,"com.android.settings","com.android.systemui",c.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage)
+        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
+            .filter{it.activityInfo.packageName !in skip && (it.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM)==0}
+            .map{it.activityInfo.packageName to it.loadLabel(pm).toString()}.distinctBy{it.first}.sortedBy{it.second}
+    }
+    LazyColumn(Modifier.padding(pad).padding(horizontal=18.dp)){
+        item{
+            Text("Блокировка",fontSize=30.sp)
+            Text("Во время фокуса служба специальных возможностей возвращает домой при открытии выбранных приложений. Проверяется имя пакета, содержимое экрана не читается. Можно отключить в любой момент.",color=Dim)
+            SwitchRow("Ограничивать","Только при запущенном таймере",enabled){enabled=it;p.edit().putBoolean("guard",it).apply()}
+            PermRow("Спецвозможности → Habits"){c.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}
+        }
+        items(apps){(pkg,name)->SwitchRow(name,pkg,pkg in selected){
+            selected=if(it)selected+pkg else selected-pkg
+            p.edit().putStringSet("apps",selected).apply()
+        }}
+    }
+}

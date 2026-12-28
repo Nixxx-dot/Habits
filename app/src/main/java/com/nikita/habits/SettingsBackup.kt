@@ -49,6 +49,7 @@ object SettingsBackup {
             }
             e.apply()
         }
+        Look.init(ctx)
         TodayCard.refresh(ctx)
         return n
     }

@@ -79,8 +79,7 @@ object TodayCard {
         val edge = timed.flatMap { listOf(it.start!!, it.end!!) }
             .filter { it > now && it < 1440 }.minOrNull()
         val at = if (edge != null) today.atTime(edge / 60, edge % 60) else today.plusDays(1).atStartOfDay()
-        ctx.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
-            AlarmManager.RTC, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+        Reminders.setAlarm(ctx, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
             Reminders.actionIntent(ctx, Reminders.ACTION_PREV, "-")
         )
     }

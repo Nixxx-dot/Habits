@@ -11,16 +11,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 object VoiceRequest {
+    var approved=false
     var pending by mutableStateOf(false)
 
     fun check(intent: Intent?) {
-        if (intent?.getBooleanExtra("voice", false) == true) {
+        if (approved && intent?.getBooleanExtra("voice", false) == true) {
+            approved=false
             intent.removeExtra("voice")
             pending = true
         }
     }
 
-    fun intent(ctx: Context): Intent = Intent(ctx, MainActivity::class.java)
+    fun intent(ctx: Context): Intent = Intent(ctx, VoiceGate::class.java)
         .putExtra("voice", true)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
@@ -55,4 +57,13 @@ object AddRequest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
+}
+class VoiceGate:android.app.Activity(){
+    override fun onCreate(state:android.os.Bundle?){
+        super.onCreate(state)
+        VoiceRequest.approved=true
+        startActivity(Intent(this,MainActivity::class.java).putExtra("voice",true)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
+    }
 }

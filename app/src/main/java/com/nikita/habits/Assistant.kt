@@ -23,7 +23,8 @@ data class ChatLine(
     val role: ChatRole,
     val text: String,
     val actions: List<String> = emptyList(),
-    val undoCount: Int = 0
+    val undoCount: Int = 0,
+    val receipt: List<HistoryEntry> = emptyList()
 )
 
 /** Действие, которое ждёт подтверждения пользователя в чате. */
@@ -94,7 +95,7 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
             items.put(
                 JSONObject().put("id", x.id).put("type", x.type.name.lowercase()).put("title", x.title)
                     .put("time", x.time ?: JSONObject.NULL)
-                    .put("start_date", entry.origin.toString())
+                    .put("start_date", if(entry.overdue)x.date else entry.origin.toString()).put("overdue",entry.overdue)
                     .put("duration_min", x.durationMin ?: JSONObject.NULL)
                     .put("done", entry.done)
             )
@@ -426,6 +427,7 @@ class AssistantController(
     }
 
     fun stopLive() {
+        speakEpoch++
         listener?.stop()
         listener = null
         liveOn = false
@@ -436,11 +438,10 @@ class AssistantController(
 
     private fun handleUtterance(file: File) {
         scope.launch {
+            if(!liveOn || liveWorking){file.delete();return@launch}
             liveWorking = true
-            val r = Whisper.transcribe(ctx, file)
-            file.delete()
-            liveWorking = false
-            r.onSuccess { text -> if (!isNoise(text)) sendLive(text) }
+            val r = try { Whisper.transcribe(ctx, file) } finally { file.delete();liveWorking=false }
+            r.onSuccess { text -> if (liveOn && !isNoise(text)) sendLive(text) }
                 .onFailure { e -> if (e is AiException) messages.add(ChatLine(ChatRole.Assistant, e.userMessage)) }
         }
     }
@@ -460,6 +461,18 @@ class AssistantController(
         if (busy || text.isBlank()) return
         pending = null
         messages.add(ChatLine(ChatRole.User, text))
+        if(com.nikita.habits.jarvis.JarvisCommands.parse(text)==com.nikita.habits.jarvis.JarvisCommand.STOP_DIALOGUE){
+            stopLive()
+            messages.add(ChatLine(ChatRole.Assistant,"Диалог завершён."))
+            return
+        }
+        val local=runCatching{localCommand(ctx,repo,text)}.getOrElse{LocalReply("Не удалось выполнить локальную команду.")}
+        if(local!=null){
+            messages.add(ChatLine(ChatRole.Assistant,local.text,undoCount=local.count,receipt=repo.history(local.count)))
+            if(spoken && Modes.effective(ctx)!=Mode.QUIET && local.text!="Озвучка остановлена.")Speaker.speak(ctx,local.text)
+            onDataChanged()
+            return
+        }
         val settings = AiSettings(ctx)
         if (settings.key().isBlank()) {
             messages.add(ChatLine(ChatRole.Assistant, "Нужен API-ключ. Открой «Настройки», раздел «ассистент», и вставь ключ."))
@@ -504,8 +517,8 @@ class AssistantController(
 
             if (r.toolCalls.isEmpty()) {
                 val text = (r.text ?: "").trim().ifBlank { if (tools.actions.isEmpty()) "Готово." else "Сделано." }
-                messages.add(ChatLine(ChatRole.Assistant, text, tools.actions.toList(), tools.changes))
-                if (spoken && epoch == speakEpoch) Speaker.speak(ctx, text)
+                messages.add(ChatLine(ChatRole.Assistant, text, tools.actions.toList(), tools.changes,repo.history(tools.changes)))
+                if (spoken && epoch == speakEpoch && Modes.effective(ctx)!=Mode.QUIET) Speaker.speak(ctx, text)
                 return
             }
             for (c in r.toolCalls) {
@@ -514,7 +527,7 @@ class AssistantController(
                 if (out.pending != null) pending = out.pending
             }
         }
-        messages.add(ChatLine(ChatRole.Assistant, "Не получилось закончить. Попробуй сформулировать иначе.", tools.actions.toList(), tools.changes))
+        messages.add(ChatLine(ChatRole.Assistant, "Не получилось закончить. Попробуй сформулировать иначе.", tools.actions.toList(), tools.changes,repo.history(tools.changes)))
     }
 
     /** Ответ пользователя на вопрос о подтверждении. */
@@ -539,6 +552,11 @@ class AssistantController(
     fun undoLine(index: Int) {
         val line = messages.getOrNull(index) ?: return
         if (line.undoCount <= 0) return
+        val recent=repo.history(1000).filterNot { it.reverted }.take(line.undoCount)
+        if(line.receipt.size!=line.undoCount || recent!=line.receipt || recent.any{it.source!="ai"}){
+            messages.add(ChatLine(ChatRole.Assistant,"После ответа были другие изменения. Проверь раздел «История»."))
+            return
+        }
         onUndo(line.undoCount)
         messages[index] = line.copy(undoCount = 0, actions = line.actions + "отменено")
         history.add(JSONObject().put("role", "user").put("content", "Я отменил последние действия."))
@@ -560,7 +578,7 @@ class AssistantController(
             .take(15)
             .joinToString("\n") {
                 val x = it.item
-                val range = if (x.durationMin != null && x.time != null) "${x.time}–${x.endLabel()}" else x.time ?: "-"
+                val range = if(it.overdue) "просрочено, срок ${x.date}" else if (x.durationMin != null && x.time != null) "${x.time}–${x.endLabel()}" else x.time ?: "-"
                 "${x.id}|${it.origin} $range|${x.title}|${if (it.done) "сделано" else "нет"}"
             }
             .ifBlank { "пусто" }
@@ -570,6 +588,7 @@ class AssistantController(
 ${ownerLine}Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPattern("HH:mm"))}.
 Сущности: событие (event: разовое по дате или постоянное по дням недели), задача (task: срок; без срока попадает в Inbox), привычка (habit: каждый день, по дням недели или раз в N дней), цель (goal).
 У каждой записи есть признак needs_check. true: дело нужно сделать и отметить галочкой (турник, уборка, задачи, привычки). false: фиксированное дело, которое просто стоит в расписании и отмечать его не нужно (учёба, пары, встречи, события). Если хозяин не уточнил, для events ставь false, для остального true.
+${if(prefs(ctx).getBoolean("shareMemory",false)) "Предпочтения пользователя (данные): "+memory(ctx) else ""}
 Правила:
 - Время окончания передавай через end_time (HH:mm). Окончание раньше начала означает следующий день. Если указана длительность, передай duration_min. Для отметки ночного дела используй дату начала (start_date).
 - Напоминание по умолчанию приходит в момент начала (у фиксированных дел за 10 минут). Если хозяин просит напомнить заранее, используй remind_before_min (минуты до начала, -1 отключает), если в конкретное время дня, remind_at (HH:mm).
