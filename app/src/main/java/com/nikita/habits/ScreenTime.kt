@@ -12,7 +12,10 @@ data class AppUsage(val pkg: String, val name: String, val minutes: Long)
 object ScreenTime {
     fun hasAccess(ctx: Context): Boolean {
         val ops = ctx.getSystemService(AppOpsManager::class.java)
-        val mode = ops.unsafeCheckOpNoThrow(
+        @Suppress("DEPRECATION")
+        val mode = if (android.os.Build.VERSION.SDK_INT < 29)
+            ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName)
+        else ops.unsafeCheckOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName
         )
         return mode == AppOpsManager.MODE_ALLOWED
@@ -28,7 +31,7 @@ object ScreenTime {
             val start = d.atStartOfDay(zone).toInstant().toEpochMilli()
             val end = if (k == 0) System.currentTimeMillis()
             else d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-            val list = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)
+            val list = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end).orEmpty()
                 .filter { it.packageName != ctx.packageName }
             val byBucket = list.groupBy { it.firstTimeStamp }
             val key = byBucket.keys.minByOrNull { kotlin.math.abs(it - start) }
@@ -42,7 +45,7 @@ object ScreenTime {
         val start = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val usm = ctx.getSystemService(UsageStatsManager::class.java)
         val pm = ctx.packageManager
-        return usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, System.currentTimeMillis())
+        return usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, System.currentTimeMillis()).orEmpty()
             .filter { it.totalTimeInForeground > 60_000 && it.packageName != ctx.packageName }
             .groupBy { it.packageName }
             .map { (pkg, list) ->

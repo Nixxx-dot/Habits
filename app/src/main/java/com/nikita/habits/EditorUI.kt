@@ -247,6 +247,8 @@ fun ItemDialog(
 
                 if (type != ItemType.GOAL) {
         Fold("Напоминание"){
+                    if(!ctx.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled())
+                        NotificationAccess(ctx)
                     Spacer(Modifier.height(16.dp))
                     Text("напоминание", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                     Spacer(Modifier.height(6.dp))

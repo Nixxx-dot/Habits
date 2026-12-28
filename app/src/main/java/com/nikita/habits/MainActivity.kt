@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -74,11 +75,8 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
-    private val permLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
-
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); VoiceRequest.check(intent); AddRequest.check(intent) }
-    override fun onStart() { super.onStart(); Speaker.appVisible = true }
+    override fun onStart() { super.onStart(); Speaker.appVisible = true; Maintenance.onOpen(applicationContext, ItemRepository.get(this)) }
     override fun onStop() { super.onStop(); Speaker.appVisible = false }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,8 +84,6 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) VoiceRequest.check(intent)
         if (savedInstanceState == null) AddRequest.check(intent)
 
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         Look.init(this)
         val repo = ItemRepository.get(this)
         Reminders.scheduleAll(this, repo.all())
@@ -125,11 +121,14 @@ enum class Screen(val label: String) {
 
 @Composable
 internal fun plannerClock(): java.time.LocalDateTime {
-    val clock by produceState(java.time.LocalDateTime.now(), LocalLifecycleOwner.current) {
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val clock by produceState(java.time.LocalDateTime.now(), lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
         while (true) {
             value = java.time.LocalDateTime.now()
             delay(60000L - System.currentTimeMillis() % 60000L)
         }
+    }
     }
     return clock
 }
@@ -245,7 +244,7 @@ fun App(repo: ItemRepository) {
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = Look.bg, drawerShape = RectangleShape) {
                 Text(
-                    "habits", fontFamily = Mono, fontSize = 13.sp, color = Dim,
+                    "4LIFE", fontFamily = Mono, fontSize = 13.sp, color = Dim,
                     modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 20.dp)
                 )
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -259,7 +258,7 @@ fun App(repo: ItemRepository) {
                             .padding(horizontal = 20.dp, vertical = 14.dp)
                     ) {
                         Text(
-                            s.label + (if (s == Screen.Inbox && inboxCount > 0) "  $inboxCount" else ""), fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                            s.label + (if(s==Screen.Settings && (Updates.latest?.code?:0)>BuildConfig.VERSION_CODE)"  •" else "") + (if (s == Screen.Inbox && inboxCount > 0) "  $inboxCount" else ""), fontSize = 17.sp, fontWeight = FontWeight.Medium,
                             color = if (sel) Look.bg else Color.White
                         )
                     }
@@ -515,37 +514,41 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     val pkg = Uri.parse("package:${ctx.packageName}")
     fun open(i: Intent) { runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     fun toast(t: String) { Toast.makeText(ctx, t, Toast.LENGTH_LONG).show() }
+    val ioScope=rememberCoroutineScope()
+    var restoring by remember { mutableStateOf(false) }
+    var preview by remember { mutableIntStateOf(0) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var askKeys by remember { mutableStateOf(false) }
-    var includeKeys by remember { mutableStateOf(false) }
+    var includeKeys by rememberSaveable { mutableStateOf(false) }
     var restoreTick by remember { mutableIntStateOf(0) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            val out = ctx.contentResolver.openOutputStream(uri)
-            val ok = out != null && runCatching {
-                out.use { it.write(repo.exportJson(SettingsBackup.export(ctx, includeKeys)).toByteArray(Charsets.UTF_8)) }
-            }.isSuccess
-            toast(if (ok) "Резервная копия сохранена" else "Не удалось сохранить файл")
-        }
-    }
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val text = runCatching {
-                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-            }.getOrNull()
-            if (text == null) {
-                toast("Не удалось прочитать файл")
-            } else if (repo.previewImport(text) == null) {
-                toast("Это не резервная копия Habits")
-            } else {
-                pendingImport = text
+            ioScope.launch {
+                val ok=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    runCatching {
+                        val bytes=repo.exportJson(SettingsBackup.export(ctx,includeKeys)).toByteArray()
+                        require(bytes.size<=BACKUP_LIMIT)
+                        requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use{it.write(bytes)}
+                    }.onFailure{Journal.record(ctx,"Экспорт",it)}.isSuccess
+                }
+                toast(if(ok)"Резервная копия сохранена" else "Ошибка записи или размер больше 24 МБ")
             }
         }
+    }
+    fun prepare(read:()->String){
+        ioScope.launch{
+            val pair=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                runCatching{val raw=read(); raw to requireNotNull(repo.previewImport(raw))}.getOrNull()
+            }
+            if(pair==null)toast("Не удалось прочитать копию. Проверь формат и размер до 24 МБ.")
+            else {preview=pair.second; pendingImport=pair.first}
+        }
+    }
+    val importLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri ->
+        if(uri!=null)prepare{requireNotNull(ctx.contentResolver.openInputStream(uri)).use{it.limitedText()}}
     }
 
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
@@ -555,32 +558,34 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
             Fold("Модель и характер"){AssistantSettingsSection(ctx)}
             Fold("Режимы и тишина"){ModeSettingsSection(ctx)}
             Fold("Голос и озвучка"){VoiceSettingsSection(ctx)}
-            Fold("Уведомления и сводки"){CardSettingsSection(ctx)}
+            Fold("Уведомления и сводки"){NotificationAccess(ctx);CardSettingsSection(ctx)}
         }
+        UpdateSection(ctx,repo)
         Fold("Резервная копия"){
+        BackupList(ctx) { raw -> prepare { raw } }
         PermRow("Сохранить резервную копию") { askKeys = true }
         PermRow("Восстановить из копии") { importLauncher.launch(arrayOf("*/*")) }
         }
         Fold("Системные разрешения"){
-        PermRow("Точные напоминания") {
+        if(Build.VERSION.SDK_INT >= 31) PermRow("Точные напоминания") {
             if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
         }
         PermRow("Статистика использования") { open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-        PermRow("Поверх других окон") { open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)) }
-        PermRow("Работа в фоне, батарея") { open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
+        PermRow("Работа в фоне, батарея") { open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         PermRow("Все разрешения приложения") { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
         }
+        Fold("Диагностика"){ Diagnostics(ctx) }
         Spacer(Modifier.height(40.dp))
     }
 
     if (askKeys) {
-        val fileName = "habits-backup-${LocalDate.now()}.json"
+        val fileName = "4LIFE-backup-${LocalDate.now()}.json"
         AlertDialog(
             onDismissRequest = { askKeys = false },
             title = { Text("Резервная копия") },
             text = {
                 Text(
-                    "В копию попадут записи, история и все настройки: ассистент, характер, озвучка, карточка. " +
+                    "В копию попадут записи, история и настройки: ассистент, характер, озвучка, карточка. " +
                         "API-ключи можно не включать. Файл с ключами храни как пароль."
                 )
             },
@@ -596,36 +601,40 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
 
     pendingImport?.let { text ->
         AlertDialog(
-            onDismissRequest = { pendingImport = null },
+            onDismissRequest = { if(!restoring) pendingImport = null },
             title = { Text("Восстановить из копии?") },
             text = {
-                val (hasSettings, hasKeys) = SettingsBackup.info(text)
+                val (hasSettings, hasKeys) = remember(text){SettingsBackup.info(text)}
                 Text(
                     "Текущие данные (${repo.all().size} записей) будут заменены данными из файла " +
-                        "(${repo.previewImport(text) ?: 0})." +
+                        "($preview)." +
                         (if (hasSettings) " Настройки приложения тоже будут заменены" +
                             (if (hasKeys) " вместе с API-ключами." else ", ключи останутся прежними.") else "") +
-                        " Копия текущих записей сохранится на устройстве."
+                        " Открывай только свои копии. Текущие записи сохранятся на устройстве без ключей."
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled=!restoring,onClick = {
+                    restoring=true
+                    ioScope.launch(kotlinx.coroutines.NonCancellable){
                     val old = repo.all()
-                    val r = repo.importJson(text)
+                    val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){repo.importJson(text)}
+                    restoring=false
                     pendingImport = null
                     if (r.isSuccess) {
                         old.forEach { Reminders.cancel(ctx, it) }
                         Reminders.scheduleAll(ctx, repo.all())
                         onChanged()
                         val nSet = SettingsBackup.restore(ctx, runCatching { org.json.JSONObject(text).optJSONObject("settings") }.getOrNull())
+                        Brief.schedule(ctx)
                         restoreTick++
                         toast("Восстановлено записей: ${r.getOrNull()}" + if (nSet > 0) ", настроек: $nSet" else "")
                     } else {
                         toast("Не удалось восстановить")
                     }
-                }) { Text("Заменить") }
+                }}) { Text(if(restoring)"Восстанавливаю…" else "Заменить") }
             },
-            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Отмена") } }
+            dismissButton = { TextButton(enabled=!restoring,onClick = { pendingImport = null }) { Text("Отмена") } }
         )
     }
 }
@@ -1141,10 +1150,10 @@ fun HistoryScreen(repo: ItemRepository, items: List<Item>, pad: PaddingValues, o
 
 @Composable
 fun SplashOverlay(onDone: () -> Unit) {
-    var step by remember { mutableIntStateOf(0) }
+
     var visible by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        repeat(5) { delay(130); step++ }
+
         delay(350)
         visible = false
         delay(350)
@@ -1153,16 +1162,8 @@ fun SplashOverlay(onDone: () -> Unit) {
     AnimatedVisibility(visible = visible, exit = fadeOut(tween(300))) {
         Box(Modifier.fillMaxSize().background(Look.bg), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.width(220.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(5) { i ->
-                        val bg by animateColorAsState(
-                            if (i < step) Look.ink else Color.Transparent, tween(150), label = "splash"
-                        )
-                        Box(Modifier.weight(1f).height(18.dp).background(bg).border(1.dp, Look.ink))
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-                Text("habits", fontFamily = Mono, fontSize = 14.sp, color = Dim)
+                Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(156.dp), tint=Look.ink)
+                Text("4LIFE", fontFamily = Mono, fontSize = 14.sp, color = Dim)
             }
         }
     }

@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt()
+require(buildNumber in 0..2000000000)
+val sourceRepo = System.getenv("GITHUB_REPOSITORY").orEmpty()
+require(sourceRepo.isEmpty() || sourceRepo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
+
 android {
     namespace = "com.nikita.habits"
     compileSdk = 34
@@ -10,10 +15,11 @@ android {
         applicationId = "com.nikita.habits"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 10000 + buildNumber
+        versionName = "1.0.$buildNumber"
+        buildConfigField("String", "SOURCE_REPO", "\"$sourceRepo\"")
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -282,7 +282,7 @@ fun Modifier.tile()=shadow(Look.value.shadow.dp,Look.shape).clip(Look.shape).bac
         OutlinedTextField(name,{name=it.take(32)},label={Text("Название темы")})
         Button({val k="style."+name.trim();prefs(c).edit().putString(k,v.copy(name=name).json()).apply(); saved=(saved+k).distinct()},enabled=name.isNotBlank()){Text("Сохранить тему")}
         saved.forEach{k->PermRow(k.drop(6)){load(prefs(c).getString(k,"")!!)}}
-        PermRow("Экспорт темы"){export.launch("Habits-theme.json")}
+        PermRow("Экспорт темы"){export.launch("4LIFE-theme.json")}
         PermRow("Импорт темы"){importFile.launch(arrayOf("*/*"))}
         PermRow("Вернуть Mono"){set(ps.first())}
     }

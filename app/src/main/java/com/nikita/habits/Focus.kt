@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -116,7 +117,12 @@ object FocusLog {
     val c=LocalContext.current
     var tick by remember{mutableLongStateOf(System.currentTimeMillis())}
     var run by remember{mutableStateOf(FocusLog.current(c))}
-    LaunchedEffect(run){while(run!=null){tick=System.currentTimeMillis();delay(1000)}}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(run,lifecycle){
+        if(run!=null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
+            while(true){tick=System.currentTimeMillis();delay(1000)}
+        }
+    }
     val now=plannerClock()
     val choices=dayEntries(all,now.toLocalDate()).filter{!it.done}
     var selected by rememberSaveable{mutableStateOf(choices.lastOrNull{it.activeAt(now.toLocalTime().toSecondOfDay()/60)}?.key)}
@@ -155,7 +161,7 @@ object FocusLog {
             TextButton({discard=true}){Text("Не сохранять сеанс")}
             if(discard)AlertDialog(onDismissRequest={discard=false},title={Text("Удалить текущий замер?")},confirmButton={TextButton({FocusLog.stop(c,false);run=null;discard=false}){Text("Удалить")}},dismissButton={TextButton({discard=false}){Text("Продолжить")}})
         }
-        Text(if(guard)"Ограничения включены. Для блокировки нужна служба Habits в специальных возможностях." else "Блокировка приложений выключена.",color=Dim,fontSize=13.sp)
+        Text(if(guard)"Ограничения включены. Для блокировки нужна служба 4LIFE в специальных возможностях." else "Блокировка приложений выключена.",color=Dim,fontSize=13.sp)
         Fold("Итоги за сегодня"){TimeReport(all,1)}
         Fold("Последние сеансы"){
             val log=FocusLog.entries(c)
@@ -229,7 +235,7 @@ class FocusGuard:AccessibilityService(){
             Text("Блокировка",fontSize=30.sp)
             Text("Во время фокуса служба специальных возможностей возвращает домой при открытии выбранных приложений. Проверяется имя пакета, содержимое экрана не читается. Можно отключить в любой момент.",color=Dim)
             SwitchRow("Ограничивать","Только при запущенном таймере",enabled){enabled=it;p.edit().putBoolean("guard",it).apply()}
-            PermRow("Спецвозможности → Habits"){c.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}
+            PermRow("Спецвозможности → 4LIFE"){c.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}
         }
         items(apps){(pkg,name)->SwitchRow(name,pkg,pkg in selected){
             selected=if(it)selected+pkg else selected-pkg

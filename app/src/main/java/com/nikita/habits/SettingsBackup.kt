@@ -8,9 +8,31 @@ import org.json.JSONObject
  * Секретные значения (API-ключи, имена начинаются с key_) попадают в копию только по выбору пользователя.
  */
 object SettingsBackup {
-    private val FILES = listOf("ai", "card")
+    private val FILES = listOf("ai", "card", "jarvis_giga")
 
     private fun secret(key: String) = key.startsWith("key_")
+
+    private val decimals=setOf("tts_volume","tts_rate","pitch")
+    private val flags=setOf("on","phone","shareMemory","morning_enabled","evening_enabled",
+        "respect_dnd","quiet_on","tts_duck","tts_on","proactive_headphones_only")
+    private val numbers=setOf("begin","finish","break","zoom","morning_time","evening_time")
+    fun validate(settings:JSONObject?){
+        if(settings==null)return
+        for(f in FILES){
+            if(!settings.has(f))continue
+            val obj=settings.getJSONObject(f)
+            for(k in obj.keys()){
+                val v=obj.get(k)
+                when(k){
+                    in decimals -> require(v is Number && v.toFloat().isFinite())
+                    in flags -> require(v is Boolean)
+                    in numbers -> require(v is Int && v in 0..1440)
+                    "quiet_from","quiet_to" -> {require(v is String && v.length==5); java.time.LocalTime.parse(v)}
+                    else -> require(v is String)
+                }
+            }
+        }
+    }
 
     fun export(ctx: Context, includeKeys: Boolean): JSONObject {
         val root = JSONObject()
@@ -32,12 +54,18 @@ object SettingsBackup {
     /** Применяет настройки из копии. Значения, которых в копии нет (например, ключи), остаются как были. Возвращает число применённых. */
     fun restore(ctx: Context, settings: JSONObject?): Int {
         if (settings == null) return 0
+        validate(settings)
         var n = 0
         for (f in FILES) {
             val o = settings.optJSONObject(f) ?: continue
-            val e = ctx.getSharedPreferences(f, Context.MODE_PRIVATE).edit()
+            val pref=ctx.getSharedPreferences(f, Context.MODE_PRIVATE)
+            val e=pref.edit()
             for (k in o.keys()) {
-                when (val v = o.get(k)) {
+                // Never send an existing key to an address from an imported file.
+                if(k=="custom_base" && !o.has("key_custom") && !pref.getString("key_custom","").isNullOrBlank()
+                    && o.getString(k)!=pref.getString(k,"")) continue
+                if(k in decimals) e.putFloat(k,o.getDouble(k).toFloat())
+                else when (val v = o.get(k)) {
                     is String -> e.putString(k, v)
                     is Boolean -> e.putBoolean(k, v)
                     is Int -> e.putInt(k, v)

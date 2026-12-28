@@ -183,22 +183,39 @@ class ItemRepository private constructor(private val ctx: Context) {
     /** Проверяет файл копии, ничего не меняя. Возвращает число записей или null, если это не копия Jarvis. */
     fun previewImport(text: String): Int? = runCatching {
         val root = JSONObject(text)
-        require(root.getInt("version") <= SCHEMA)
-        val a = root.getJSONArray("items")
-        (0 until a.length()).forEach { itemFromJson(a.getJSONObject(it)) }
-        a.length()
+        checked(root).first.size
     }.getOrNull()
 
-    /** Заменяет все данные данными из копии. Текущие предварительно сохраняются в jarvis_before_import.json. */
+    private fun checked(root:JSONObject):Pair<MutableList<Item>,MutableList<HistoryEntry>> {
+        require(root.getInt("version") in 1..SCHEMA)
+        if(root.has("settings")) SettingsBackup.validate(root.getJSONObject("settings"))
+        val pair=readRoot(root)
+        val ids=hashSetOf<String>()
+        for(x in pair.first){
+            require(x.id.isNotBlank() && ids.add(x.id))
+            require((x.intervalDays?:1)>0 && x.repeatDays.all{it in 1..7})
+            for(time in listOfNotNull(x.time,x.remindAt)){
+                require(time.length==5)
+                java.time.LocalTime.parse(time)
+            }
+            x.date?.let { LocalDate.parse(it) }
+        }
+        return pair
+    }
+
     @Synchronized fun importJson(text: String): Result<Int> = runCatching {
-        val root = JSONObject(text)
-        require(root.getInt("version") <= SCHEMA)
-        val (newItems, newHistory) = readRoot(root)
-        File(ctx.filesDir, "jarvis_before_import.json").writeText(snapshot().toString())
+        val (newItems,newHistory)=checked(JSONObject(text))
+        Maintenance.save(ctx,this,"import")
+        val prevItems=items
+        val prevHistory=history
         items = newItems
         history = newHistory
         log("import", null, null, null, "${newItems.size}", "user")
-        persist()
+        try { persist(strict=true) } catch(e:Exception) {
+            items=prevItems
+            history=prevHistory
+            throw e
+        }
         items.size
     }
 
@@ -247,7 +264,7 @@ class ItemRepository private constructor(private val ctx: Context) {
         }
     }
 
-    private fun persist() {
+    private fun persist(strict:Boolean=false) {
         if(batchDepth>0){dirty=true;return}
         val out = file.startWrite()
         try {
@@ -255,6 +272,8 @@ class ItemRepository private constructor(private val ctx: Context) {
             file.finishWrite(out)
         } catch (e: Exception) {
             file.failWrite(out)
+            Journal.record(ctx,"Запись",e)
+            if(strict)throw e
         }
         // после каждого изменения обновляем виджет (пока идёт загрузка, не трогаем)
         if (ready) {

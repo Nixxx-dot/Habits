@@ -43,15 +43,20 @@ object Reminders {
 
     /** Ближайший момент срабатывания; null, если напоминать не нужно. */
     private fun nextTrigger(item: Item): Pair<Long, LocalDate>? {
-        if (item.remindMin == -1) return null
+        if (item.remindMin == -1 || item.type==ItemType.GOAL || item.status==ItemStatus.ARCHIVED || item.status==ItemStatus.POSTPONED) return null
         val base = item.remindAt ?: item.time ?: return null
-        val (hh, mm) = base.split(":").map { it.toInt() }
+        val clock = runCatching { java.time.LocalTime.parse(base) }.getOrNull() ?: return null
         val lead = leadMinutes(item)
         val now = LocalDateTime.now()
         var day = LocalDate.now()
+        if(item.type==ItemType.TASK || (item.type==ItemType.EVENT && item.repeatDays.isEmpty())){
+            val date=runCatching{ LocalDate.parse(item.date) }.getOrNull() ?: return null
+            val at=date.atTime(clock).minusMinutes(lead)
+            return if(at.isAfter(now)) at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() to date else null
+        }
         repeat(366) {
             if (item.occursOn(day)) {
-                val at = day.atTime(hh, mm).minusMinutes(lead)
+                val at = day.atTime(clock).minusMinutes(lead)
                 if (at.isAfter(now)) return at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() to day
             }
             day = day.plusDays(1)
@@ -62,7 +67,8 @@ object Reminders {
     internal fun setAlarm(ctx: Context, at: Long, p: PendingIntent) {
         val am = ctx.getSystemService(AlarmManager::class.java)
         if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p)
+            try { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p) }
+            catch(e:SecurityException){ am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p) }
         } else {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p)
         }
@@ -142,7 +148,7 @@ class ReminderReceiver : BroadcastReceiver() {
             .setContentTitle(title)
             .setContentText(short)
             .setStyle(Notification.BigTextStyle().bigText(if (body.isBlank()) short else body))
-            .setSubText("Habits")
+            .setSubText("4LIFE")
             .setCategory(Notification.CATEGORY_REMINDER)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open)
