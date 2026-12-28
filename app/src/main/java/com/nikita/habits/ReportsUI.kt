@@ -125,7 +125,7 @@ fun AnalyticsScreen(all: List<Item>, pad: PaddingValues) {
                     StatCell("выполнение", "$pct%")
                     StatCell("по плану", hm(data.doneMinutes))
                 }
-                TimeReport(all, period)
+                Fold("План и факт по категориям"){TimeReport(all, period)}
                 Spacer(Modifier.height(22.dp))
                 Text(
                     if (period > 30) "активность по неделям" else "активность по дням",

@@ -117,31 +117,58 @@ object FocusLog {
     var tick by remember{mutableLongStateOf(System.currentTimeMillis())}
     var run by remember{mutableStateOf(FocusLog.current(c))}
     LaunchedEffect(run){while(run!=null){tick=System.currentTimeMillis();delay(1000)}}
-    LazyColumn(Modifier.padding(pad).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        item{Text("Фокус",fontSize=34.sp)}
+    val now=plannerClock()
+    val choices=dayEntries(all,now.toLocalDate()).filter{!it.done}
+    var selected by rememberSaveable{mutableStateOf(choices.lastOrNull{it.activeAt(now.toLocalTime().toSecondOfDay()/60)}?.key)}
+    val x=choices.find{it.key==selected}?.item
+    var picker by remember{mutableStateOf(false)}
+    var message by rememberSaveable{mutableStateOf("")}
+    var discard by remember{mutableStateOf(false)}
+    val guard=c.getSharedPreferences("runtime",0).getBoolean("guard",false)
+    Column(Modifier.padding(pad).padding(horizontal=20.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)){
+        Text("Фокус",fontSize=32.sp)
         val active=run
-        if(active!=null)item{
-            val sec=((tick-active.optLong("start"))/1000).coerceAtLeast(0)
-            Text(active.optString("title"),fontSize=24.sp)
-            Text(String.format("%02d:%02d:%02d",sec/3600,sec/60%60,sec%60),fontFamily=Mono,fontSize=40.sp,color=Look.ink)
-            Text("Таймер идёт до остановки, в том числе при закрытом приложении.",color=Dim)
-            Button({FocusLog.stop(c,true);run=null}){Text("Завершить и записать")}
-            TextButton({FocusLog.stop(c,false);run=null}){Text("Остановить без записи")}
+        if(active==null){
+            Text("Сколько времени заняло дело? Запусти таймер, а когда закончишь, сохрани результат для сравнения с планом.")
+            Column(Modifier.fillMaxWidth().tile().clickable{picker=true}.padding(16.dp)){
+                Text("Чем займёшься?",color=Dim,fontSize=13.sp)
+                Text((x?.title?:"Без привязки к делу")+"  ▾",fontSize=21.sp)
+                x?.category?.takeIf{it.isNotBlank()}?.let{Text(it,color=Dim)}
+            }
+            Button({FocusLog.start(c,x);run=FocusLog.current(c);tick=System.currentTimeMillis();message=""},Modifier.fillMaxWidth()){Text("Начать отсчёт")}
+            if(message.isNotEmpty())Text(message,color=Look.ink)
+            if(picker)AlertDialog(onDismissRequest={picker=false},title={Text("Выбери дело")},text={
+                Column(Modifier.verticalScroll(rememberScrollState())){
+                    PermRow("Без привязки к делу"){selected=null;picker=false}
+                    choices.forEach{e->PermRow(e.timeLabel+"  "+e.item.title){selected=e.key;picker=false}}
+                }
+            },confirmButton={TextButton({picker=false}){Text("Закрыть")}})
         }else{
-            item{
-                Text("Выбери дело для учёта времени. Отметка выполнения остаётся ручной.",color=Dim)
-                Button({FocusLog.start(c,null);run=FocusLog.current(c)}){Text("Свободный фокус")}
+            val sec=((tick-active.optLong("start"))/1000).coerceAtLeast(0)
+            Column(Modifier.fillMaxWidth().tile().padding(16.dp)){
+                Text("●  Идёт отсчёт",color=Look.ink)
+                Text(active.optString("title"),fontSize=22.sp)
+                Text(String.format("%02d:%02d:%02d",sec/3600,sec/60%60,sec%60),fontFamily=Mono,fontSize=34.sp)
             }
-            items(dayEntries(all,LocalDate.now()).filter{!it.done}){e->
-                PermRow(e.timeLabel+"  "+e.item.title){FocusLog.start(c,e.item);run=FocusLog.current(c)}
+            Text("Можно свернуть приложение. Таймер продолжит считать, пока ты его не остановишь.",color=Dim)
+            Button({FocusLog.stop(c,true);run=null;message="Записано: "+(if(sec<60)"меньше минуты" else hm(sec/60))+". Отметить дело выполненным можно на главной."},Modifier.fillMaxWidth()){Text("Остановить и сохранить")}
+            TextButton({discard=true}){Text("Не сохранять сеанс")}
+            if(discard)AlertDialog(onDismissRequest={discard=false},title={Text("Удалить текущий замер?")},confirmButton={TextButton({FocusLog.stop(c,false);run=null;discard=false}){Text("Удалить")}},dismissButton={TextButton({discard=false}){Text("Продолжить")}})
+        }
+        Text(if(guard)"Ограничения включены. Для блокировки нужна служба Habits в специальных возможностях." else "Блокировка приложений выключена.",color=Dim,fontSize=13.sp)
+        Fold("Итоги за сегодня"){TimeReport(all,1)}
+        Fold("Последние сеансы"){
+            val log=FocusLog.entries(c)
+            if(log.length()==0)Text("Здесь появятся сохранённые замеры.")
+            repeat(minOf(20,log.length())){i->
+                log.optJSONObject(log.length()-1-i)?.let{o->
+                    val whenText=Instant.ofEpochMilli(o.optLong("start")).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+                    val min=(o.optLong("end")-o.optLong("start"))/60000
+                    Text(whenText+"  "+o.optString("title")+" · "+if(min<1)"< 1 мин" else hm(min),Modifier.padding(vertical=6.dp))
+                }
             }
         }
-        item{TimeReport(all,1)}
-        val log=FocusLog.entries(c)
-        items(minOf(20,log.length())){i->
-            val o=log.optJSONObject(log.length()-1-i)
-            if(o!=null)Text(o.optString("title")+" · "+((o.optLong("end")-o.optLong("start"))/60_000)+" мин",color=Dim)
-        }
+        Spacer(Modifier.height(36.dp))
     }
 }
 @Composable fun TimeReport(all:List<Item>,days:Int){
@@ -167,7 +194,8 @@ object FocusLog {
             val a=plan[cat]?:0L
             val b=(actual[cat]?:0L)/60000
             Text(cat,Modifier.padding(top=10.dp))
-            Text(hm(a)+"  /  "+hm(b),fontFamily=Mono,color=Look.ink)
+            val fact=if(b==0L && actual.containsKey(cat))"< 1 мин" else hm(b)
+            Text(hm(a)+"  /  "+fact,fontFamily=Mono,color=Look.ink)
             LinearProgressIndicator(progress={ (b.toFloat()/maxOf(1L,a,b)) },modifier=Modifier.fillMaxWidth())
         }
     }

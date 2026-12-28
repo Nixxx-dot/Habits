@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
 enum class Screen(val label: String) {
     Today("Сегодня"),
     Base("Расписание"),
-    Inbox("Inbox"),
+    Inbox("Входящие"),
     Search("Поиск"),
     ScreenTime("Экранное время"),
     Analytics("Аналитика"),
@@ -249,7 +249,8 @@ fun App(repo: ItemRepository) {
                     modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 20.dp)
                 )
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                Screen.values().filter { it != Screen.Search }.forEach { s ->
+                
+                @Composable fun entry(s:Screen){
                     val sel = s == screen
                     Box(
                         Modifier.fillMaxWidth()
@@ -258,11 +259,16 @@ fun App(repo: ItemRepository) {
                             .padding(horizontal = 20.dp, vertical = 14.dp)
                     ) {
                         Text(
-                            s.label + (if (s == Screen.Inbox && inboxCount > 0) "  $inboxCount" else ""), fontSize = 20.sp, fontWeight = FontWeight.Medium,
-                            color = if (sel) Look.bg else Look.ink
+                            s.label + (if (s == Screen.Inbox && inboxCount > 0) "  $inboxCount" else ""), fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                            color = if (sel) Look.bg else Color.White
                         )
                     }
                 }
+                listOf(Screen.Today,Screen.Base,Screen.Inbox,Screen.Focus,Screen.Smart).forEach{entry(it)}
+                Fold("Статистика"){entry(Screen.Analytics);entry(Screen.ScreenTime)}
+                Fold("Управление"){entry(Screen.Block);entry(Screen.Archive);entry(Screen.History)}
+                entry(Screen.Studio)
+                entry(Screen.Settings)
                 }
             }
         }
@@ -272,39 +278,38 @@ fun App(repo: ItemRepository) {
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Icon(
                         Icons.Default.Menu, contentDescription = "Меню", tint = Look.ink,
-                        modifier = Modifier.size(Look.value.icon.dp).clickable { scope.launch { drawer.open() } }
+                        modifier = Modifier.size(48.dp).clickable { scope.launch { drawer.open() } }.padding((48-Look.value.icon).dp/2)
                     )
-                    Icon(
-                        Icons.Default.Search, contentDescription = "Поиск", tint = Look.ink,
-                        modifier = Modifier.size(Look.value.icon.dp).clickable { screen = Screen.Search }
-                    )
-                    
-                }
-            },
-            floatingActionButton = {
-                if (screen == Screen.Today || screen == Screen.Base) {
-                    FloatingActionButton(
-                        onClick = {
+                    if (screen == Screen.Today) {
+                        Text(realDay.format(DateTimeFormatter.ofPattern("EEE, d MMMM",Locale("ru"))),
+                            modifier=Modifier.weight(1f),color=Dim,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    } else Spacer(Modifier.weight(1f))
+                    if (screen != Screen.Search) IconButton(onClick={screen=Screen.Search}) {
+                        Icon(Icons.Default.Search,contentDescription="Поиск",tint=Look.ink,modifier=Modifier.size(Look.value.icon.dp))
+                    }
+                    if (screen == Screen.Today || screen == Screen.Base) {
+                        IconButton(onClick = {
                             editing = null
                             val inPlanner = screen == Screen.Base && scheduleMode != ScheduleMode.All
                             newType = if (screen == Screen.Base) (if (inPlanner) ItemType.EVENT else baseFilter ?: ItemType.HABIT) else ItemType.HABIT
                             newDate = if (inPlanner) selectedDate.toString() else null
                             showEditor = true
-                        }, shape = Look.shape,
-                        containerColor = Look.ink, contentColor = Look.bg
-                    ) { Icon(Icons.Default.Add, contentDescription = "Добавить") }
+                        }) {
+                            Icon(Icons.Default.Add,contentDescription="Добавить",tint=Look.ink,modifier=Modifier.size((Look.value.icon+4).dp))
+                        }
+                    }
                 }
             }
         ) { pad ->
             when (screen) {
                 Screen.Today -> TodayScreen(
-                    items, tick, ctx, pad, assistant, { screen = it },
+                    items, tick, ctx, pad, assistant, { if(it==Screen.Base){selectedDate=LocalDate.now();scheduleMode=ScheduleMode.Grid};screen=it },
                     onToggle = { e -> repo.setDone(e.item.id, e.origin, !e.done); refresh() },
                     onEdit = { editing = it; showEditor = true }
                 )
@@ -546,24 +551,17 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
-        var studio by remember { mutableStateOf(false) }
-        PermRow("Студия оформления") { studio = !studio }
-        if (studio) StudioControls()
         key(restoreTick) {
-            AssistantSettingsSection(ctx)
-            Spacer(Modifier.height(24.dp))
-            ModeSettingsSection(ctx)
-            Spacer(Modifier.height(24.dp))
-            VoiceSettingsSection(ctx)
-            Spacer(Modifier.height(24.dp))
-            CardSettingsSection(ctx)
+            Fold("Модель и характер"){AssistantSettingsSection(ctx)}
+            Fold("Режимы и тишина"){ModeSettingsSection(ctx)}
+            Fold("Голос и озвучка"){VoiceSettingsSection(ctx)}
+            Fold("Уведомления и сводки"){CardSettingsSection(ctx)}
         }
-        Spacer(Modifier.height(24.dp))
-        Text("данные", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+        Fold("Резервная копия"){
         PermRow("Сохранить резервную копию") { askKeys = true }
         PermRow("Восстановить из копии") { importLauncher.launch(arrayOf("*/*")) }
-        Spacer(Modifier.height(24.dp))
-        Text("разрешения", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+        }
+        Fold("Системные разрешения"){
         PermRow("Точные напоминания") {
             if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
         }
@@ -571,6 +569,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
         PermRow("Поверх других окон") { open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)) }
         PermRow("Работа в фоне, батарея") { open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
         PermRow("Все разрешения приложения") { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
+        }
         Spacer(Modifier.height(40.dp))
     }
 
@@ -661,13 +660,13 @@ internal val DAY_LABELS = listOf("пн", "вт", "ср", "чт", "пт", "сб",
 @Composable
 fun RowScope.Chip(label: String, selected: Boolean, size: androidx.compose.ui.unit.TextUnit = 11.sp, onClick: () -> Unit) {
     Box(
-        Modifier.weight(1f).height(38.dp)
-            .then(if (selected) Modifier.background(Look.ink) else Modifier.border(1.dp, Look.ink))
+        Modifier.weight(1f).heightIn(min=40.dp)
+            .background(if(selected)Look.ink else Look.panel, Look.shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            label, fontFamily = Mono, fontSize = size, softWrap = false, maxLines = 1,
+            label, fontSize = size, textAlign=TextAlign.Center,maxLines = 2,overflow=TextOverflow.Ellipsis,
             color = if (selected) Look.bg else Look.ink
         )
     }
@@ -779,8 +778,8 @@ internal fun Item.meta(includeType: Boolean, includeEnd: Boolean = true): String
 @Composable
 internal fun SmallButton(label: String, onClick: () -> Unit) {
     Box(
-        Modifier.border(1.dp, Look.ink).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)
-    ) { Text(label, fontFamily = Mono, fontSize = 11.sp) }
+        Modifier.background(Look.panel,Look.shape).clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 12.dp)
+    ) { Text(label, fontSize = 13.sp,color=Look.ink) }
 }
 
 // ---------- Inbox ----------
@@ -798,9 +797,9 @@ fun InboxScreen(
 
     Column(Modifier.padding(pad)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("Inbox", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            Text("Входящие", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
             Spacer(Modifier.height(8.dp))
-            Text("Всё, что пока не разложено по времени. Запиши, потом распредели.", color = Dim, fontSize = 13.sp)
+            Text("Задачи без срока", color = Dim, fontSize = 13.sp)
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -832,25 +831,29 @@ fun InboxScreen(
                             if (m.isNotEmpty()) Text(m, fontFamily = Mono, fontSize = 11.sp, color = Dim)
                         }
                         Spacer(Modifier.width(8.dp))
-                        SmallButton("сегодня") { onSchedule(x, LocalDate.now().toString()) }
-                        Spacer(Modifier.width(6.dp))
-                        SmallButton("завтра") { onSchedule(x, LocalDate.now().plusDays(1).toString()) }
-                        Spacer(Modifier.width(6.dp))
-                        SmallButton("дата") {
-                            val now = LocalDate.now()
-                            val dlg = DatePickerDialog(
-                                ctx, { _, y, m, d -> onSchedule(x, LocalDate.of(y, m + 1, d).toString()) },
-                                now.year, now.monthValue - 1, now.dayOfMonth
-                            )
-                            dlg.datePicker.minDate = System.currentTimeMillis() - 1000
-                            dlg.show()
+                        Box {
+                            var pick by remember { mutableStateOf(false) }
+                            TextButton({pick=true}) { Text("Назначить") }
+                            DropdownMenu(expanded=pick,onDismissRequest={pick=false}){
+                                fun choose(d:LocalDate){pick=false;onSchedule(x,d.toString())}
+                                DropdownMenuItem(text={Text("Сегодня")},onClick={choose(LocalDate.now())})
+                                DropdownMenuItem(text={Text("Завтра")},onClick={choose(LocalDate.now().plusDays(1))})
+                                DropdownMenuItem(text={Text("Выбрать дату")},onClick={
+                                    pick=false
+                                    val now=LocalDate.now()
+                                    val dlg=DatePickerDialog(ctx,{_,y,m,d->choose(LocalDate.of(y,m+1,d))},
+                                        now.year,now.monthValue-1,now.dayOfMonth)
+                                    dlg.datePicker.minDate=System.currentTimeMillis()-1000
+                                    dlg.show()
+                                })
+                            }
                         }
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Line, thickness = 0.5.dp)
                 }
             }
             item {
-                if (inbox.isEmpty()) Text("Inbox пуст.", color = Dim, modifier = Modifier.padding(20.dp))
+                if (inbox.isEmpty()) Text("Нет задач без срока.", color = Dim, modifier = Modifier.padding(20.dp))
                 Spacer(Modifier.height(40.dp))
             }
         }
@@ -978,7 +981,7 @@ fun StatsDialog(x: Item, onDismiss: () -> Unit) {
 internal fun SelChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .then(if (selected) Modifier.background(Look.ink) else Modifier.border(1.dp, Look.ink))
+            .then(if (selected) Modifier.background(Look.ink) else Modifier.background(Look.panel,Look.shape))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) { Text(label, fontFamily = Mono, fontSize = 11.sp, color = if (selected) Look.bg else Look.ink) }
@@ -1001,6 +1004,8 @@ fun SearchScreen(all: List<Item>, pad: PaddingValues, onEdit: (Item) -> Unit) {
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
 
+                val changed = q.copy(text="") != SearchQuery()
+                Fold(if(changed)"Фильтры и сортировка · выбраны" else "Фильтры и сортировка"){
                 Spacer(Modifier.height(14.dp))
                 Text("тип", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                 Spacer(Modifier.height(6.dp))
@@ -1036,6 +1041,9 @@ fun SearchScreen(all: List<Item>, pad: PaddingValues, onEdit: (Item) -> Unit) {
                 }
 
                 Spacer(Modifier.height(14.dp))
+                if(changed)TextButton({q=SearchQuery(text=q.text)}){Text("Сбросить фильтры")}
+                }
+                Spacer(Modifier.height(10.dp))
                 Text("найдено: ${results.size}", fontFamily = Mono, fontSize = 12.sp, color = Dim)
                 Spacer(Modifier.height(6.dp))
             }
@@ -1334,7 +1342,7 @@ fun CardSettingsSection(ctx: Context) {
     ) {
         Column(Modifier.weight(1f)) {
             Text("Закреплённая карточка «Сегодня»", fontSize = 16.sp)
-            Text("Листай дела стрелками прямо в шторке, отмечай и переноси кнопками.", fontSize = 12.sp, color = Dim)
+            Text("Текущее и следующее дело в шторке уведомлений.", fontSize = 12.sp, color = Dim)
         }
         Switch(checked = on, onCheckedChange = { on = it; TodayCard.setEnabled(ctx, it) })
     }
@@ -1406,9 +1414,9 @@ fun VoiceTuning(ctx: Context) {
 
     Spacer(Modifier.height(14.dp))
     Text("громкость озвучки", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-    Slider(value = vol, onValueChange = { vol = it; s.ttsVolume = it }, valueRange = 0.2f..1f)
+    ArtSlider(value = vol, onValueChange = { vol = it; s.ttsVolume = it }, valueRange = 0.2f..1f)
     Text("скорость речи", fontFamily = Mono, fontSize = 11.sp, color = Dim)
-    Slider(value = rate, onValueChange = { rate = it; s.ttsRate = it }, valueRange = 0.7f..1.5f)
+    ArtSlider(value = rate, onValueChange = { rate = it; s.ttsRate = it }, valueRange = 0.7f..1.5f)
     GigaPitchSettings(ctx)
     Text("музыка и видео во время озвучки", fontFamily = Mono, fontSize = 11.sp, color = Dim)
     Spacer(Modifier.height(6.dp))

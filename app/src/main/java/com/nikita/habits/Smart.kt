@@ -100,6 +100,7 @@ class LocalAlerts:NotificationListenerService(){
 fun memory(c:Context)=prefs(c).getString("memory","").orEmpty().take(1200)
 fun advice(all:List<Item>):String{
     val a=analytics(all,7)
+    if(a.scheduledTotal==0 && a.tasksOverdue==0)return "Здесь можно распределить задачи, настроить память и голосовые команды."
     val slow=a.habitRates.filter{it.scheduled>=2}.minByOrNull{it.done.toFloat()/it.scheduled}
     return "За неделю выполнено ${a.doneTotal} из ${a.scheduledTotal}. "+when{
         a.tasksOverdue>0->"Просрочено задач: ${a.tasksOverdue}. Начни с самой приоритетной или перестрой день."
@@ -169,31 +170,41 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
     Column(Modifier.padding(pad).padding(horizontal=18.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Jarvis",fontSize=34.sp)
         Text(remember(all){advice(all)},Modifier.tile().padding(14.dp))
-        Text("Планирование",fontSize=22.sp)
-        Text("Расставляет задачи без времени на выбранную дату и из Inbox по приоритету. По умолчанию 30 минут. Перестройка включает пропущенные задачи. Встречи остаются на месте.",color=Dim)
+        
+        Fold("Планирование"){
+        Text("Расставляет задачи без времени на выбранную дату и из «Входящих» по приоритету. По умолчанию 30 минут. Перестройка включает пропущенные задачи. Встречи остаются на месте.",color=Dim)
         @Composable fun limit(k:String,label:String,default:Int,min:Int,max:Int){
             var x by remember{mutableIntStateOf(p.getInt(k,default))}
             Text("$label  $x")
-            Slider(x.toFloat(),{x=it.roundToInt();p.edit().putInt(k,x).apply()},valueRange=min.toFloat()..max.toFloat())
+            ArtSlider(x.toFloat(),{x=it.roundToInt();p.edit().putInt(k,x).apply()},valueRange=min.toFloat()..max.toFloat())
         }
         limit("begin","С какого часа",9,0,14)
         limit("finish","До какого часа",21,15,24)
         limit("break","Перерыв между задачами, мин",10,0,60)
         listOf("Распланируй день","Распланируй завтра","Перестрой день").forEach{t->PermRow(t){send(t)}}
-        Text("Память",fontSize=22.sp)
+        }
+        
+        Fold("Память"){
         OutlinedTextField(notes,{notes=it.take(1200)},label={Text("Мои предпочтения")},modifier=Modifier.fillMaxWidth())
         Row{Button({p.edit().putString("memory",notes).apply();Toast.makeText(c,"Сохранено",0).show()}){Text("Сохранить")}
             TextButton({notes="";p.edit().remove("memory").apply()}){Text("Очистить")}}
         SwitchRow("Учитывать в ИИ","Передавать предпочтения провайдеру при запросах. Они также входят в резервную копию.",share){share=it;p.edit().putBoolean("shareMemory",it).apply()}
-        Text("Команды",fontSize=22.sp)
+        }
+        
+        Fold("Команды телефона"){
         SwitchRow("Телефон","«Громче», «пауза», «открой камеру», «открой Wi-Fi», «заряд телефона»",phone){phone=it;p.edit().putBoolean("phone",it).apply()}
         Text("«Запомни, я люблю читать вечером», «включи тему Mint», «убери скругления», «отмени оформление».",color=Dim)
-        Text("Уведомления",fontSize=22.sp)
+        }
+        
+        Fold("Сводка уведомлений"){
         Text("После выдачи доступа Android служба сможет видеть уведомления. Сводка использует только названия приложений и количество, без хранения и отправки в ИИ.",color=Dim)
         PermRow("Доступ к уведомлениям"){c.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}
         Button({summary=LocalAlerts.summary(c)}){Text("Мои уведомления")}
         Text(summary)
+        }
+        Fold("Голосовая активация"){
         WakeControls()
+        }
         Spacer(Modifier.height(80.dp))
     }
 }

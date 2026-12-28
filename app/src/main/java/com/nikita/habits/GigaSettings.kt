@@ -76,7 +76,7 @@ internal fun GigaBriefSettings(ctx: Context) {
 internal fun GigaPitchSettings(ctx: Context) {
     var pitch by remember { mutableFloatStateOf(GigaPrefs.pitch(ctx)) }
     Text("Высота голоса · ${(pitch * 100).toInt()}%", fontFamily = Mono)
-    Slider(
+    ArtSlider(
         value = pitch,
         onValueChange = { pitch = it },
         onValueChangeFinished = { GigaPrefs.setPitch(ctx, pitch) },

@@ -78,7 +78,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 
 @Composable fun Dashboard(next:DayEntry?,active:Boolean,after:DayEntry?,day:List<DayEntry>,now:Int,
-    navigate:(Screen)->Unit, edit:(Item)->Unit){
+    navigate:(Screen)->Unit, edit:(Item)->Unit, toggle:(DayEntry)->Unit){
     val v=Look.value
     val hh=day.filter{!it.continued && it.item.type==ItemType.HABIT && it.item.needsCheck}
     val ctx=LocalContext.current
@@ -89,31 +89,33 @@ import androidx.compose.foundation.gestures.calculateZoom
             val x=next.item
             val left=(x.endMin()!! - now - if(next.continued) DAY_MIN else 0)
             val label=if(active)"Сейчас · ещё "+hm(left.toLong()) else if(next.start!!<now)"Осталось выполнить" else "Дальше · "+next.timeLabel
-            Feature(x.title,x.note,label,if(active)1f-left.toFloat()/(x.durationMin?:15) else null){edit(x)}
+            Feature(x.title,x.note,label,if(active)1f-left.toFloat()/(x.durationMin?:15) else null, check=if(x.needsCheck)({toggle(next)}) else null){edit(x)}
         }else Feature("Свободное время","Открыть расписание","Сегодня",null){navigate(Screen.Base)}
         if(v.small)Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(v.gap.dp)){
             for(i in 0..1){
                 val habit=(i==0)!=v.reverse
                 Column(Modifier.weight(1f).fillMaxHeight().tile().clickable{if(habit)habits=true else navigate(Screen.Base)}.padding(12.dp)){
                     Text(if(habit)"Привычки" else "Затем",color=Dim,fontSize=13.sp)
-                    Text(if(habit)"${hh.count{it.done}} из ${hh.size}" else after?.timeLabel?:"—",color=Look.ink,fontSize=22.sp)
-                    if(habit){Spacer(Modifier.height(6.dp));Segments(hh.size,hh.count{it.done},6.dp)}
+                    Text(if(habit) (if(hh.isEmpty())"—" else "${hh.count{it.done}} из ${hh.size}") else after?.timeLabel?:"—",color=Look.ink,fontSize=22.sp)
+                    if(habit){Spacer(Modifier.height(6.dp));if(hh.isEmpty()) Text("Нет на сегодня",fontSize=13.sp) else Segments(hh.size,hh.count{it.done},6.dp)}
                     else Text(after?.item?.title?:"Свободно",maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            SmallButton(if(focus!=null)"● Фокус" else "Фокус"){
-                if(focus==null)FocusLog.start(ctx,next?.item)
-                navigate(Screen.Focus)
-            }
-            SmallButton("Расписание"){navigate(Screen.Base)}
-            SmallButton("Оформление"){navigate(Screen.Studio)}
-        }
+        if(focus!=null)Text("●  Фокус идёт · "+focus.optString("title"),Modifier.fillMaxWidth().clickable{navigate(Screen.Focus)}.padding(8.dp),color=Look.ink)
         if(habits)AlertDialog(onDismissRequest={habits=false},title={Text("Привычки")},text={
             Column(Modifier.verticalScroll(rememberScrollState())){
                 if(hh.isEmpty())Text("Сегодня привычек нет")
-                hh.forEach{ e->PermRow((if(e.done)"✓ " else "□ ")+e.item.title){habits=false;edit(e.item)}}
+                hh.forEach{ e->
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f).clickable{habits=false;edit(e.item)}.padding(vertical=10.dp)){
+                            Text(e.item.title)
+                            Spacer(Modifier.height(6.dp))
+                            WeekDots(e.item.lastDays(7))
+                        }
+                        Checkbox(e.done,{toggle(e)})
+                    }
+                }
             }
         },confirmButton={TextButton({habits=false}){Text("Закрыть")}})
     }
@@ -136,13 +138,20 @@ import androidx.compose.foundation.gestures.calculateZoom
     val shown=if(past)groups else groups.drop(old.size)
     var opened by remember(date){mutableStateOf<String?>(null)}
     Column(Modifier.padding(horizontal=16.dp)){
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.fillMaxWidth().padding(bottom=6.dp),verticalAlignment=Alignment.CenterVertically){
             SmallButton("‹"){onDate(date.minusDays(1))}
-            Text(date.format(DateTimeFormatter.ofPattern("EEE, d MMMM",Locale("ru"))),Modifier.clickable{onDate(today)})
+            Text(date.format(DateTimeFormatter.ofPattern("EEE, d MMM",Locale("ru"))),Modifier.weight(1f).clickable{onDate(today)}.padding(vertical=12.dp),
+                textAlign=TextAlign.Center,fontSize=15.sp)
             SmallButton("›"){onDate(date.plusDays(1))}
-        }
-        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            listOf("обзор","обычный","подробно").forEachIndexed{i,t->Chip(t,scale==i){setZoom(i)}}
+            Spacer(Modifier.width(10.dp))
+            Box{
+                var show by remember{mutableStateOf(false)}
+                val names=listOf("Обзор","Обычный","Подробно")
+                Text(names[scale]+" ▾",Modifier.clickable{show=true}.padding(vertical=12.dp),fontSize=13.sp,color=Look.ink)
+                DropdownMenu(expanded=show,onDismissRequest={show=false}){
+                    names.forEachIndexed{i,t->DropdownMenuItem(text={Text(t)},onClick={setZoom(i);show=false})}
+                }
+            }
         }
         key(date){
             LazyColumn(Modifier.pointerInput(Unit){

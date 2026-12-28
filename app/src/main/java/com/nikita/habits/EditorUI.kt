@@ -153,6 +153,7 @@ fun ItemDialog(
                     title, { title = it }, label = { Text("Название") },
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
+        Fold("Подробности и отметка"){
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     note, { note = it }, label = { Text("Примечание") },
@@ -196,6 +197,7 @@ fun ItemDialog(
                     }
                 }
                 }
+        }
 
                 if (type != ItemType.GOAL) {
                     Spacer(Modifier.height(16.dp))
@@ -244,6 +246,7 @@ fun ItemDialog(
                 }
 
                 if (type != ItemType.GOAL) {
+        Fold("Напоминание"){
                     Spacer(Modifier.height(16.dp))
                     Text("напоминание", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                     Spacer(Modifier.height(6.dp))
@@ -286,6 +289,7 @@ fun ItemDialog(
                         },
                         fontSize = 12.sp, color = Dim
                     )
+        }
                 }
 
                 if (showDate) {
@@ -293,7 +297,7 @@ fun ItemDialog(
                     Text(
                         when (type) {
                             ItemType.HABIT -> "начало отсчёта (по умолчанию сегодня)"
-                            ItemType.TASK -> "срок (без срока задача попадёт в Inbox)"
+                            ItemType.TASK -> "срок (без срока задача попадёт во «Входящие»)"
                             ItemType.GOAL -> "срок (необязательно)"
                             else -> "дата"
                         },
@@ -371,6 +375,7 @@ fun ItemDialog(
                 }
 
                 if (type != ItemType.GOAL && goals.isNotEmpty()) {
+        Fold("Связать с целью"){
                     Spacer(Modifier.height(16.dp))
                     Text("цель", fontFamily = Mono, fontSize = 11.sp, color = Dim)
                     Box {
@@ -386,9 +391,11 @@ fun ItemDialog(
                             }
                         }
                     }
+        }
                 }
 
                 if (initial != null) {
+        Fold("Действия с записью"){
                     Spacer(Modifier.height(12.dp))
                     val canTomorrow = (initial.type == ItemType.TASK) ||
                         (initial.type == ItemType.EVENT && initial.repeatDays.isEmpty())
@@ -413,6 +420,7 @@ fun ItemDialog(
                         }
                         TextButton(onClick = { onDelete(initial) }) { Text("Удалить") }
                     }
+        }
                 }
             }
         },

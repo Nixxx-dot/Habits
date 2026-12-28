@@ -109,7 +109,7 @@ internal fun ConfirmCard(p: PendingAction, onYes: () -> Unit, onNo: () -> Unit) 
 }
 
 @Composable
-fun AssistantHero(a: AssistantController, name: String, date: String, remaining: Int, modifier: Modifier = Modifier) {
+fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
@@ -242,7 +242,7 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
             )
             Spacer(Modifier.width(8.dp))
             Box(
-                Modifier.size(52.dp).background(Look.ink).clickable {
+                Modifier.size(52.dp).background(Look.ink,Look.shape).clickable {
                     when {
                         a.liveOn -> a.stopLive()
                         recording || input.isBlank() -> onMic()
@@ -276,13 +276,13 @@ fun AssistantHero(a: AssistantController, name: String, date: String, remaining:
             GigaVoiceWave(recording || a.liveHearing)
         }
         Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("осталось  $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
-            SmallButton(if (a.liveOn) "live: стоп" else "live") { toggleLive() }
-            Text(date, fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            Text("Осталось · $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            Text(if (a.liveOn) "Остановить диалог" else "Голосовой диалог",Modifier.clickable{toggleLive()}.padding(vertical=10.dp),fontSize=13.sp,color=Look.ink)
+
         }
     }
 }

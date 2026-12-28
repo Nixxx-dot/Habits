@@ -89,7 +89,7 @@ fun TodayScreen(
     val current = pending.lastOrNull { it.activeAt(now) }
     val next = current ?: pending.firstOrNull { it.start!! > now }
         ?: pending.firstOrNull { it.item.needsCheck }
-    val date = remember(today) { today.format(DateTimeFormatter.ofPattern("EEE · dd.MM", Locale("ru"))) }
+
     val screenMin = remember(tick,today) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
     val streak = remember(items, today) { dayStreak(items) }
     val name = remember(tick) { AiSettings(ctx).userName }
@@ -97,7 +97,7 @@ fun TodayScreen(
     LazyColumn(Modifier.padding(pad)) {
         item {
             AssistantHero(
-                assistant, name, date,
+                assistant, name,
                 remaining = checkable.size - done,
                 modifier = if (assistant.messages.isEmpty() && !assistant.busy && assistant.pending == null)
                     Modifier else Modifier.fillParentMaxHeight(0.72f)
@@ -105,9 +105,9 @@ fun TodayScreen(
         }
         item {
             Dashboard(next, current != null, pending.firstOrNull { it.start!! > now && it != next },
-                todays, now, navigate, onEdit)
+                todays, now, navigate, onEdit, onToggle)
         }
-        items(todays, key = { it.key }) { x ->
+        items(todays.filter{it!=next && (it.item.needsCheck || (it.end?:1440)>now)}, key = { it.key }) { x ->
             Box(Modifier.padding(horizontal = 20.dp)) {
                 ItemRow(x, onToggle = { onToggle(x) }, onEdit = { onEdit(x.item) })
             }
@@ -155,22 +155,17 @@ fun ItemRow(entry: DayEntry, onToggle: () -> Unit, onEdit: () -> Unit) {
                 if (x.note.isNotBlank()) {
                     Text(x.note, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(Modifier.height(6.dp))
                 val meta = listOfNotNull(
                     if (entry.overdue) "просрочено" else if (entry.continued) "со вчера" else null,
                     x.durationMin?.let { hm(it.toLong()) },
                     x.meta(x.type != ItemType.HABIT, includeEnd = false).ifEmpty { null }
                 ).joinToString(" · ")
-                if (meta.isNotEmpty()) Text(meta, fontFamily = Mono, fontSize = 11.sp, color = Dim)
-                if (x.type == ItemType.HABIT && x.needsCheck) {
-                    Spacer(Modifier.height(6.dp))
-                    WeekDots(x.lastDays(7))
-                }
+                if (meta.isNotEmpty()) Text(meta, modifier = Modifier.padding(top=4.dp), fontFamily = Mono, fontSize = 11.sp, color = Dim)
             }
             Spacer(Modifier.width(12.dp))
             if (x.needsCheck) {
                 Box(
-                    Modifier.size(32.dp).clickable(onClick = onToggle).background(boxColor).border(1.5.dp, Look.ink),
+                    Modifier.size(46.dp).clickable(onClick = onToggle).padding(10.dp).background(boxColor).border(1.dp, if(done) Look.ink else Dim),
                     contentAlignment = Alignment.Center
                 ) {
                     if (done) Icon(Icons.Default.Check, contentDescription = "Готово", tint = Look.bg, modifier = Modifier.size(22.dp))
