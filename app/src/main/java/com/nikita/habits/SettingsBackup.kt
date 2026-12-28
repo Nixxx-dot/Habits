@@ -13,7 +13,7 @@ object SettingsBackup {
     private fun secret(key: String) = key.startsWith("key_")
 
     private val decimals=setOf("tts_volume","tts_rate","pitch")
-    private val flags=setOf("on","phone","shareMemory","morning_enabled","evening_enabled",
+    private val flags=setOf("on","phone","shareMemory","shareMemoryV2","morning_enabled","evening_enabled",
         "respect_dnd","quiet_on","tts_duck","tts_on","proactive_headphones_only")
     private val numbers=setOf("begin","finish","break","zoom","morning_time","evening_time")
     fun validate(settings:JSONObject?){

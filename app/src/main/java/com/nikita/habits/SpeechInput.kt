@@ -1,0 +1,158 @@
+package com.nikita.habits
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.*
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+
+/** One audio input at a time. Manual input has priority over background detection. */
+internal object Microphone {
+    @Volatile private var owner:Any?=null
+    @Volatile private var background=false
+    val manual get()=owner!=null
+
+    @Synchronized fun enterBackground():Boolean {
+        if(manual || background)return false
+        background=true
+        return true
+    }
+    @Synchronized fun leaveBackground(){background=false}
+    @Synchronized fun release(token:Any){ if(owner===token)owner=null }
+    suspend fun claim(token:Any):Boolean {
+        synchronized(this){
+            if(owner!=null)return false
+            owner=token
+        }
+        try {
+            repeat(80){
+                if(!background)return true
+                delay(25)
+            }
+        } catch(e:CancellationException){release(token);throw e}
+        release(token)
+        return false
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun <T> read(c:Context,block:suspend (AudioRecord)->T):T {
+        val ch=AudioFormat.CHANNEL_IN_MONO
+        val fmt=AudioFormat.ENCODING_PCM_16BIT
+        val size=AudioRecord.getMinBufferSize(16000,ch,fmt)
+        check(size>0)
+        val rec=AudioRecord(InputProfile.source(c),16000,ch,fmt,maxOf(32000,size))
+        try {
+            check(rec.state==AudioRecord.STATE_INITIALIZED)
+            InputProfile.preferred(c)?.let{runCatching{rec.setPreferredDevice(it)}}
+            currentCoroutineContext().ensureActive()
+            rec.startRecording()
+            check(rec.recordingState==AudioRecord.RECORDSTATE_RECORDING)
+            InputProfile.route=InputProfile.describe(rec.routedDevice)
+            return block(rec)
+        }finally{
+            runCatching{rec.stop()}
+            rec.release()
+        }
+    }
+}
+
+internal fun level(frame:ShortArray,n:Int):Double {
+    var sum=0.0
+    for(i in 0 until n)sum+=frame[i].toDouble()*frame[i]
+    return sqrt(sum/n.coerceAtLeast(1))
+}
+
+/** 20 ms frames, 360 ms pre-roll inside the active listening window. */
+internal class SpeechGate(private val sensitive:Boolean, pauseMs:Int) {
+    private val endFrames=pauseMs.coerceIn(600,2200)/20
+    private val onset=if(sensitive)3 else 4
+    private val pre=ArrayDeque<ShortArray>()
+    private val pcm=ByteArrayOutputStream()
+    private var noise=70.0
+    private var loud=0
+    private var quiet=0
+    private var frames=0
+    var capturing=false
+        private set
+    fun reset(){
+        pre.clear()
+        pcm.reset()
+        capturing=false
+        loud=0
+        quiet=0
+        frames=0
+    }
+    private fun append(s:ShortArray,n:Int){
+        for(i in 0 until n){
+            pcm.write(s[i].toInt())
+            pcm.write(s[i].toInt() shr 8)
+        }
+    }
+    fun feed(s:ShortArray,n:Int):ByteArray? {
+        val rms=level(s,n)
+        val threshold=if(sensitive)maxOf(78.0,noise*1.85) else maxOf(160.0,noise*2.35)
+        if(!capturing){
+            if(rms<threshold)noise=noise*0.97+rms*0.03
+            pre.addLast(s.copyOf(n))
+            if(pre.size>18)pre.removeFirst()
+            loud=if(rms>threshold)loud+1 else 0
+            if(loud>=onset){
+                capturing=true
+                pre.forEach{append(it,it.size)}
+                pre.clear()
+            }
+            return null
+        }
+        append(s,n)
+        frames++
+        quiet=if(rms>threshold*0.64)0 else quiet+1
+        if(quiet<endFrames && frames<1500)return null
+        val result=if(frames-quiet+onset>=7)pcm.toByteArray() else null
+        reset()
+        return result
+    }
+    companion object{
+        fun from(c:Context)=SpeechGate(prefs(c).getString("sensitivity","")=="high",
+            prefs(c).getString("pauseMs","1200")?.toIntOrNull()?:1200)
+    }
+}
+
+internal fun speechFile(c:Context,pcm:ByteArray):File{
+    val header=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
+        put("RIFF".toByteArray()); putInt(36+pcm.size); put("WAVEfmt ".toByteArray())
+        putInt(16); putShort(1); putShort(1); putInt(16000); putInt(32000)
+        putShort(2); putShort(16); put("data".toByteArray()); putInt(pcm.size)
+    }
+    val file=File.createTempFile("utterance-", ".wav",c.cacheDir)
+    try { file.outputStream().use{it.write(header.array());it.write(pcm)} }
+    catch(e:Exception){file.delete();throw e}
+    return file
+}
+
+internal fun usableTranscript(text:String):Boolean {
+    val t=text.trim().lowercase().trimEnd('.','!','?')
+    if(t.length<3 && t!="да")return false
+    return listOf("субтитр","продолжение следует","спасибо за просмотр","подписывайтесь").none{it in t}
+}
+
+/** One listening window per turn. Its clock starts after the cue, not during playback. */
+internal class WakeWindow(follow:Boolean=false){
+    var waiting=follow
+        private set
+    private var deadline=0L
+    fun arm(now:Long,seconds:Int){
+        waiting=true
+        deadline=now+seconds*1000L
+    }
+    fun expired(now:Long,recording:Boolean)=waiting && deadline!=0L && now>=deadline && !recording
+    fun trigger(raw:String)=raw=="джарвис" || raw.startsWith("джарвис ")
+    fun acceptsLocal(raw:String)=raw.isNotBlank() && "[unk]" !in raw && (waiting || trigger(raw))
+    companion object{
+        fun afterReply(online:Boolean,followEnabled:Boolean,manual:Boolean)=online && followEnabled && !manual
+    }
+}

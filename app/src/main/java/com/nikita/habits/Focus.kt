@@ -130,7 +130,7 @@ object FocusLog {
     var picker by remember{mutableStateOf(false)}
     var message by rememberSaveable{mutableStateOf("")}
     var discard by remember{mutableStateOf(false)}
-    val guard=c.getSharedPreferences("runtime",0).getBoolean("guard",false)
+    val guard=Modules.enabled(c,Screen.Block) && c.getSharedPreferences("runtime",0).getBoolean("guard",false)
     Column(Modifier.padding(pad).padding(horizontal=20.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)){
         Text("Фокус",fontSize=32.sp)
         val active=run
@@ -211,6 +211,7 @@ class FocusGuard:AccessibilityService(){
         val pkg=e?.packageName?.toString()?:return
         if(pkg==packageName || pkg=="com.android.settings" || pkg=="com.android.systemui")return
         val settings=getSharedPreferences("runtime",0)
+        if(!Modules.enabled(this,Screen.Block)||!Modules.enabled(this,Screen.Focus))return
         if(!settings.getBoolean("guard",false)||pkg !in settings.getStringSet("apps",emptySet())!!)return
         if(FocusLog.current(this)!=null && !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked)
             performGlobalAction(GLOBAL_ACTION_HOME)

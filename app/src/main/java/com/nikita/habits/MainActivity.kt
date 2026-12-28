@@ -197,6 +197,10 @@ fun App(repo: ItemRepository) {
     val inboxCount = items.count { it.inInbox }
     LaunchedEffect(VoiceRequest.pending) {
         if (VoiceRequest.pending) {
+            if(!Modules.enabled(ctx,Screen.Smart)){
+                VoiceRequest.pending=false
+                Toast.makeText(ctx,"Включи Jarvis в настройках модулей",0).show()
+            }
             screen = Screen.Today
             showEditor = false
             if (drawer.isOpen) drawer.close()
@@ -231,13 +235,8 @@ fun App(repo: ItemRepository) {
         }
     }
 
-    val assistant = remember {
-        AssistantController(
-            ctx, repo, scope,
-            onDataChanged = { refresh() },
-            onUndo = { n -> repo.batch { repeat(n) { undoLast() } } }
-        )
-    }
+    val assistant = remember { Conversation.get(ctx) }
+    LaunchedEffect(Conversation.revision){refresh()}
 
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -250,6 +249,7 @@ fun App(repo: ItemRepository) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                 
                 @Composable fun entry(s:Screen){
+                    if(!Modules.enabled(ctx,s))return
                     val sel = s == screen
                     Box(
                         Modifier.fillMaxWidth()
@@ -264,8 +264,8 @@ fun App(repo: ItemRepository) {
                     }
                 }
                 listOf(Screen.Today,Screen.Base,Screen.Inbox,Screen.Focus,Screen.Smart).forEach{entry(it)}
-                Fold("Статистика"){entry(Screen.Analytics);entry(Screen.ScreenTime)}
-                Fold("Управление"){entry(Screen.Block);entry(Screen.Archive);entry(Screen.History)}
+                if(Modules.enabled(ctx,Screen.Analytics)||Modules.enabled(ctx,Screen.ScreenTime))Fold("Статистика"){entry(Screen.Analytics);entry(Screen.ScreenTime)}
+                if(listOf(Screen.Block,Screen.Archive,Screen.History).any{Modules.enabled(ctx,it)})Fold("Управление"){entry(Screen.Block);entry(Screen.Archive);entry(Screen.History)}
                 entry(Screen.Studio)
                 entry(Screen.Settings)
                 }
@@ -516,6 +516,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     fun toast(t: String) { Toast.makeText(ctx, t, Toast.LENGTH_LONG).show() }
     val ioScope=rememberCoroutineScope()
     var restoring by remember { mutableStateOf(false) }
+    var importNotice by remember{mutableStateOf("")}
     var preview by remember { mutableIntStateOf(0) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var askKeys by remember { mutableStateOf(false) }
@@ -540,11 +541,22 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     }
     fun prepare(read:()->String){
         ioScope.launch{
-            val pair=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-                runCatching{val raw=read(); raw to requireNotNull(repo.previewImport(raw))}.getOrNull()
+            val result=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                runCatching{prepareBackup(read(),repo)}
             }
-            if(pair==null)toast("Не удалось прочитать копию. Проверь формат и размер до 24 МБ.")
-            else {preview=pair.second; pendingImport=pair.first}
+            result.onSuccess{data->
+                preview=data.count
+                importNotice=data.notice
+                pendingImport=data.json
+            }.onFailure{error->
+                Journal.record(ctx,"Импорт",error)
+                toast(when(error){
+                    is ImportIssue->error.message
+                    is org.json.JSONException->"Неполный или повреждённый JSON."
+                    is java.nio.charset.CharacterCodingException->"Файл должен быть в UTF-8 или UTF-16 с меткой."
+                    else->"Не удалось открыть файл. Сохрани копию в «Загрузки» и повтори."
+                })
+            }
         }
     }
     val importLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri ->
@@ -554,10 +566,13 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
         Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
         Spacer(Modifier.height(20.dp))
+        Modules.Controls(ctx)
         key(restoreTick) {
+            if(Modules.enabled(ctx,Screen.Smart)){
             Fold("Модель и характер"){AssistantSettingsSection(ctx)}
             Fold("Режимы и тишина"){ModeSettingsSection(ctx)}
             Fold("Голос и озвучка"){VoiceSettingsSection(ctx)}
+            }
             Fold("Уведомления и сводки"){NotificationAccess(ctx);CardSettingsSection(ctx)}
         }
         UpdateSection(ctx,repo)
@@ -607,10 +622,10 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
                 val (hasSettings, hasKeys) = remember(text){SettingsBackup.info(text)}
                 Text(
                     "Текущие данные (${repo.all().size} записей) будут заменены данными из файла " +
-                        "($preview)." +
+                        "($preview).$importNotice" +
                         (if (hasSettings) " Настройки приложения тоже будут заменены" +
                             (if (hasKeys) " вместе с API-ключами." else ", ключи останутся прежними.") else "") +
-                        " Открывай только свои копии. Текущие записи сохранятся на устройстве без ключей."
+                        " Открывай только свои копии. Текущие записи сохранятся на устройстве без ключей.",modifier=Modifier.verticalScroll(rememberScrollState())
                 )
             },
             confirmButton = {
@@ -626,6 +641,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
                         Reminders.scheduleAll(ctx, repo.all())
                         onChanged()
                         val nSet = SettingsBackup.restore(ctx, runCatching { org.json.JSONObject(text).optJSONObject("settings") }.getOrNull())
+                        if(!Modules.enabled(ctx,Screen.Smart))ctx.stopService(Intent(ctx,WakeService::class.java))
                         Brief.schedule(ctx)
                         restoreTick++
                         toast("Восстановлено записей: ${r.getOrNull()}" + if (nSet > 0) ", настроек: $nSet" else "")
@@ -1211,15 +1227,20 @@ fun AssistantSettingsSection(ctx: Context) {
 
     Text("ассистент", fontFamily = Mono, fontSize = 11.sp, color = Dim)
     Spacer(Modifier.height(8.dp))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         AiPresets.all.forEach { p ->
-            Chip(p.label, preset == p.id, 11.sp) {
+            SelChip(p.label, preset == p.id) {
                 preset = p.id
                 settings.presetId = p.id
                 key = settings.key()
                 status = null
             }
         }
+    }
+    if (preset == "router") {
+        var modelId by remember{mutableStateOf(settings.routerModel)}
+        OutlinedTextField(modelId,{modelId=it;settings.routerModel=it},
+            label={Text("Модель с поддержкой инструментов · автор/модель")},modifier=Modifier.fillMaxWidth(),singleLine=true)
     }
     if (preset == "custom") {
         Spacer(Modifier.height(8.dp))
@@ -1236,10 +1257,13 @@ fun AssistantSettingsSection(ctx: Context) {
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         key, { key = it; settings.setKey(it) },
-        label = { Text("API-ключ") }, singleLine = true,
+        label = { Text(if(preset.startsWith("groq"))"Ключ Groq · чат и голос" else "Ключ выбранного провайдера") }, singleLine = true,
         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(8.dp))
+    if(!preset.startsWith("groq")){
+        Text("Для голосового ввода используется ключ Groq. Его можно задать в любой вкладке GPT-OSS.",color=Dim,fontSize=13.sp)
+    }
     OutlinedTextField(
         name, { name = it; settings.userName = it },
         label = { Text("Как к тебе обращаться") }, singleLine = true, modifier = Modifier.fillMaxWidth()
@@ -1261,9 +1285,9 @@ fun AssistantSettingsSection(ctx: Context) {
     Spacer(Modifier.height(20.dp))
     Text("характер", fontFamily = Mono, fontSize = 11.sp, color = Dim)
     Spacer(Modifier.height(6.dp))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Personas.presets.forEach { (label, text) ->
-            Chip(label, persona == text, 10.sp) { persona = text; settings.persona = text }
+            SelChip(label, persona == text) { persona = text; settings.persona = text }
         }
     }
     Spacer(Modifier.height(8.dp))

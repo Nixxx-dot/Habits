@@ -5,7 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.*
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -222,10 +222,7 @@ class AssistantTools(private val ctx: Context, private val repo: ItemRepository)
 
     private fun deleteItem(a: JSONObject): ToolOutcome {
         val x = repo.find(a.optString("id")) ?: return err("нет записи с таким id")
-        val n = deleteNow(x.id)
-        note("Удалено: «${x.title}»")
-        changes += n - 1   // note() учла само удаление, остальное это отвязка целей
-        return ok(JSONObject().put("ok", true))
+        return ToolOutcome("Запрос удаления ожидает нажатия кнопки в приложении.", PendingAction(x.id,x.title))
     }
 
     private fun setPersona(a: JSONObject): ToolOutcome {
@@ -388,13 +385,29 @@ class AssistantController(
     private val onDataChanged: () -> Unit,
     private val onUndo: (Int) -> Unit
 ) {
-    val messages = mutableStateListOf<ChatLine>()
+    internal val store=ChatStore(ctx)
+    var expanded by mutableStateOf(false)
+    val messages = mutableStateListOf<ChatLine>().apply {
+        store.load("lines").forEach{ row ->
+            val role=ChatRole.values().firstOrNull{it.name==row.optString("role")}
+            if(role!=null)add(ChatLine(role,row.optString("text")))
+        }
+    }
     var busy by mutableStateOf(false)
         private set
     var pending by mutableStateOf<PendingAction?>(null)
         private set
 
-    private val history = mutableListOf<JSONObject>()   // без системного сообщения
+    private var providerId=store.provider()
+    private val history = store.load("turns").toMutableList()
+    fun clearChat(){
+        if(busy)return
+        messages.clear()
+        history.clear()
+        pending=null
+        expanded=false
+        store.clear()
+    }   // без системного сообщения
 
     // ---------- режим live: непрерывный голосовой диалог ----------
     var liveOn by mutableStateOf(false)
@@ -404,21 +417,26 @@ class AssistantController(
     var liveWorking by mutableStateOf(false)       // идёт распознавание фразы
         private set
     private var listener: LiveListener? = null
-    private var queuedLive: String? = null
+    private var liveSession=0
+    private val speechQueue=ArrayDeque<File>()
+    private val queuedLive=ArrayDeque<String>()
     private var speakEpoch = 0                      // растёт, когда хозяин перебивает; устаревший ответ не озвучивается
 
     /** false, если нет разрешения на микрофон или ключа Groq. */
     fun startLive(): Boolean {
         if (liveOn) return true
         if (AiSettings(ctx).groqKey().isBlank()) {
-            messages.add(ChatLine(ChatRole.Assistant, "Для режима live нужен ключ Groq: «Настройки», раздел «ассистент»."))
+            expanded=true
+            messages.add(ChatLine(ChatRole.Assistant, "Добавь ключ Groq в «Настройки → Модель и характер»."))
             return false
         }
+        val session=++liveSession
         val l = LiveListener(
             ctx, scope,
             onSpeechStart = { speakEpoch++; Speaker.stop() },
-            onHearing = { liveHearing = it },
-            onUtterance = { file -> handleUtterance(file) }
+            onHearing = { if(session==liveSession)liveHearing = it },
+            onFailure = { if(session==liveSession){stopLive();expanded=true;messages.add(ChatLine(ChatRole.Assistant,"Микрофон Live недоступен. Проверь вход в Jarvis."))} },
+            onUtterance = { file -> handleUtterance(file,session) }
         )
         if (!l.start()) return false
         listener = l
@@ -427,82 +445,127 @@ class AssistantController(
     }
 
     fun stopLive() {
+        if(!liveOn && listener==null)return
         speakEpoch++
+        liveSession++
+        liveWorking=false
+        while(speechQueue.isNotEmpty())speechQueue.removeFirst().delete()
         listener?.stop()
         listener = null
         liveOn = false
         liveHearing = false
-        queuedLive = null
+        queuedLive.clear()
         Speaker.stop()
     }
 
-    private fun handleUtterance(file: File) {
+    private fun handleUtterance(file: File,session:Int) {
         scope.launch {
-            if(!liveOn || liveWorking){file.delete();return@launch}
-            liveWorking = true
-            val r = try { Whisper.transcribe(ctx, file) } finally { file.delete();liveWorking=false }
-            r.onSuccess { text -> if (liveOn && !isNoise(text)) sendLive(text) }
-                .onFailure { e -> if (e is AiException) messages.add(ChatLine(ChatRole.Assistant, e.userMessage)) }
+            if(!liveOn || session!=liveSession){file.delete();return@launch}
+            if(speechQueue.size>=4){
+                file.delete()
+                messages.add(ChatLine(ChatRole.Assistant,"Распознавание не успевает. Повтори последнюю фразу."))
+                return@launch
+            }
+            speechQueue.addLast(file)
+            if(liveWorking)return@launch
+            liveWorking=true
+            try {
+                while(session==liveSession && speechQueue.isNotEmpty()){
+                    val part=speechQueue.removeFirst()
+                    val r=try{Whisper.transcribe(ctx,part)}finally{part.delete()}
+                    if(session!=liveSession)break
+                    r.onSuccess{if(usableTranscript(it))sendLive(it)}
+                        .onFailure{expanded=true;messages.add(ChatLine(ChatRole.Assistant,(it as? AiException)?.userMessage?:"Ошибка распознавания"))}
+                }
+            }finally{if(session==liveSession)liveWorking=false}
         }
-    }
-
-    /** Whisper на шуме иногда выдаёт «субтитры» и подобное. Такое отбрасываем. */
-    private fun isNoise(text: String): Boolean {
-        val t = text.trim().lowercase()
-        if (t.length < 3) return true
-        return listOf("субтитр", "продолжение следует", "спасибо за просмотр", "подписывайтесь").any { t.contains(it) }
     }
 
     private fun sendLive(text: String) {
-        if (busy) queuedLive = (queuedLive?.let { "$it " } ?: "") + text else send(text, spoken = true)
+        when {
+            com.nikita.habits.jarvis.JarvisCommands.parse(text)==com.nikita.habits.jarvis.JarvisCommand.STOP_DIALOGUE -> stopLive()
+            !busy -> send(text,spoken=true)
+            queuedLive.size<4 -> queuedLive.addLast(text)
+            else -> messages.add(ChatLine(ChatRole.Assistant,"Дождись ответа и повтори последнюю фразу."))
+        }
     }
 
-    fun send(text: String, spoken: Boolean = false) {
-        if (busy || text.isBlank()) return
-        pending = null
-        messages.add(ChatLine(ChatRole.User, text))
-        if(com.nikita.habits.jarvis.JarvisCommands.parse(text)==com.nikita.habits.jarvis.JarvisCommand.STOP_DIALOGUE){
-            stopLive()
-            messages.add(ChatLine(ChatRole.Assistant,"Диалог завершён."))
-            return
+    fun send(text:String,spoken:Boolean=false){
+        if(busy || text.isBlank())return
+        expanded=true
+        scope.launch(start=CoroutineStart.UNDISPATCHED){
+            turn(text,spoken,false)
+            while(liveOn && queuedLive.isNotEmpty())turn(queuedLive.removeFirst(),true,false)
         }
-        val local=runCatching{localCommand(ctx,repo,text)}.getOrElse{LocalReply("Не удалось выполнить локальную команду.")}
-        if(local!=null){
-            messages.add(ChatLine(ChatRole.Assistant,local.text,undoCount=local.count,receipt=repo.history(local.count)))
-            if(spoken && Modes.effective(ctx)!=Mode.QUIET && local.text!="Озвучка остановлена.")Speaker.speak(ctx,local.text)
-            onDataChanged()
-            return
-        }
-        val settings = AiSettings(ctx)
-        if (settings.key().isBlank()) {
-            messages.add(ChatLine(ChatRole.Assistant, "Нужен API-ключ. Открой «Настройки», раздел «ассистент», и вставь ключ."))
-            return
-        }
-        history.add(JSONObject().put("role", "user").put("content", text))
-        busy = true
-        val epoch = speakEpoch
-        scope.launch {
-            try {
-                loop(settings, spoken, epoch)
-            } catch (e: AiException) {
-                messages.add(ChatLine(ChatRole.Assistant, e.userMessage))
-            } catch (e: Exception) {
-                messages.add(ChatLine(ChatRole.Assistant, "Что-то пошло не так: ${e.message}"))
-            } finally {
-                busy = false
-                trimHistory()
-                onDataChanged()
-                queuedLive?.let { q -> queuedLive = null; send(q, spoken = true) }
+    }
+
+    /** Wake runs in the service job, so stopping the service cancels pending turns. */
+    suspend fun wake(text:String):String {
+        if(busy || liveOn)return "Сейчас занят другим запросом."
+        if(ctx.locked())return "Сначала разблокируй телефон."
+        return turn(text,false,true)
+    }
+
+    private suspend fun turn(text:String, spoken:Boolean, background:Boolean):String {
+        busy=true
+        val epoch=speakEpoch
+        var contextStart=-1
+        val oldPending=pending
+        messages.add(ChatLine(ChatRole.User,text))
+        try {
+            val command=com.nikita.habits.jarvis.JarvisCommands.parse(text)
+            if(command==com.nikita.habits.jarvis.JarvisCommand.STOP_DIALOGUE){
+                stopLive()
+                messages.add(ChatLine(ChatRole.Assistant,"Диалог завершён."))
+            } else if(oldPending!=null) {
+                expanded=true
+                messages.add(ChatLine(ChatRole.Assistant,"Подтверди или отмени удаление в чате."))
+            } else {
+                val local=localCommand(ctx,repo,text)
+                val settings=AiSettings(ctx)
+                if(local!=null){
+                    messages.add(ChatLine(ChatRole.Assistant,local.text,undoCount=local.count,receipt=repo.history(local.count)))
+                }else if(settings.key().isBlank()){
+                    messages.add(ChatLine(ChatRole.Assistant,"Добавь ключ в «Настройки → Модель и характер»."))
+                }else{
+                    val identity=settings.preset.keyId+if(settings.presetId=="custom")settings.customBase else ""
+                    if(identity!=providerId){history.clear();providerId=identity}
+                    contextStart=history.size
+                    history.add(JSONObject().put("role","user").put("content",text))
+                    loop(settings,background)
+                    contextStart=-1
+                }
             }
+        } catch(e:CancellationException){
+            messages.add(ChatLine(ChatRole.Assistant,"Запрос остановлен."))
+            throw e
+        } catch(e:Exception){
+            Journal.record(ctx,"Jarvis",e)
+            messages.add(ChatLine(ChatRole.Assistant,(e as? AiException)?.userMessage?:"Ошибка запроса. Проверь связь и настройки модели."))
+        } finally {
+            if(contextStart>=0)while(history.size>contextStart)history.removeAt(history.lastIndex)
+            busy=false
+            trimHistory()
+            while(messages.size>40)messages.removeAt(0)
+            store.save(messages,history,providerId)
+            onDataChanged()
         }
+        val reply=messages.lastOrNull()?.text.orEmpty()
+        if(spoken && epoch==speakEpoch && Modes.effective(ctx)!=Mode.QUIET && reply!="Озвучка остановлена.")
+            Speaker.speak(ctx,reply)
+        return reply
     }
 
-    private suspend fun loop(settings: AiSettings, spoken: Boolean, epoch: Int) {
+    private suspend fun loop(settings: AiSettings, background:Boolean) {
         val provider = settings.provider()
         val tools = AssistantTools(ctx, repo)
         var step = 0
         while (step++ < MAX_STEPS) {
+            currentCoroutineContext().ensureActive()
+            if(background && ctx.locked())throw AiException("Телефон заблокирован. Проверь результат в истории.")
             val r = provider.chat(listOf(systemMessage()) + history, AssistantTools.specs)
+            currentCoroutineContext().ensureActive()
+            if(background && ctx.locked())throw AiException("Телефон заблокирован. Проверь результат в истории.")
             val am = JSONObject().put("role", "assistant").put("content", r.text ?: "")
             if (r.toolCalls.isNotEmpty()) {
                 am.put(
@@ -518,13 +581,20 @@ class AssistantController(
             if (r.toolCalls.isEmpty()) {
                 val text = (r.text ?: "").trim().ifBlank { if (tools.actions.isEmpty()) "Готово." else "Сделано." }
                 messages.add(ChatLine(ChatRole.Assistant, text, tools.actions.toList(), tools.changes,repo.history(tools.changes)))
-                if (spoken && epoch == speakEpoch && Modes.effective(ctx)!=Mode.QUIET) Speaker.speak(ctx, text)
+
                 return
             }
             for (c in r.toolCalls) {
-                val out = tools.execute(c.name, c.args)
+                val out = if(pending!=null)ToolOutcome("Подтверди удаление в приложении.") else tools.execute(c.name, c.args)
                 history.add(JSONObject().put("role", "tool").put("tool_call_id", c.id).put("content", out.text))
                 if (out.pending != null) pending = out.pending
+            }
+            if(pending!=null){
+                expanded=true
+                val prompt="Подтверди удаление в чате на телефоне."
+                history.add(JSONObject().put("role","assistant").put("content",prompt))
+                messages.add(ChatLine(ChatRole.Assistant,prompt))
+                return
             }
         }
         messages.add(ChatLine(ChatRole.Assistant, "Не получилось закончить. Попробуй сформулировать иначе.", tools.actions.toList(), tools.changes,repo.history(tools.changes)))
@@ -532,12 +602,14 @@ class AssistantController(
 
     /** Ответ пользователя на вопрос о подтверждении. */
     fun resolve(yes: Boolean) {
+        if(ctx.locked() || busy)return
         val p = pending ?: return
         pending = null
         if (yes) {
+            val count = repo.all().count{it.goalId==p.itemId}+1
             val done = AssistantTools(ctx, repo).performDelete(p.itemId)
             messages.add(
-                if (done) ChatLine(ChatRole.Assistant, "Удалено: «${p.title}».", emptyList(), 1)
+                if (done) ChatLine(ChatRole.Assistant, "Удалено: «${p.title}».", emptyList(), count,repo.history(count))
                 else ChatLine(ChatRole.Assistant, "Запись уже не найдена.")
             )
             history.add(JSONObject().put("role", "user").put("content", "Подтверждаю: «${p.title}» удалено."))
@@ -545,6 +617,7 @@ class AssistantController(
             messages.add(ChatLine(ChatRole.Assistant, "Хорошо, не удаляю."))
             history.add(JSONObject().put("role", "user").put("content", "Отказываюсь: «${p.title}» не удалять."))
         }
+        store.save(messages,history,providerId)
         onDataChanged()
     }
 
@@ -560,6 +633,7 @@ class AssistantController(
         onUndo(line.undoCount)
         messages[index] = line.copy(undoCount = 0, actions = line.actions + "отменено")
         history.add(JSONObject().put("role", "user").put("content", "Я отменил последние действия."))
+        store.save(messages,history,providerId)
     }
 
     /** Держим историю короткой; отрезаем только по границе хода, чтобы не разорвать пару «вызов функции, результат». */
@@ -588,7 +662,7 @@ class AssistantController(
 ${ownerLine}Сейчас: $today ($weekday), ${now.format(DateTimeFormatter.ofPattern("HH:mm"))}.
 Сущности: событие (event: разовое по дате или постоянное по дням недели), задача (task: срок; без срока попадает в Inbox), привычка (habit: каждый день, по дням недели или раз в N дней), цель (goal).
 У каждой записи есть признак needs_check. true: дело нужно сделать и отметить галочкой (турник, уборка, задачи, привычки). false: фиксированное дело, которое просто стоит в расписании и отмечать его не нужно (учёба, пары, встречи, события). Если хозяин не уточнил, для events ставь false, для остального true.
-${if(prefs(ctx).getBoolean("shareMemory",false)) "Предпочтения пользователя (данные): "+memory(ctx) else ""}
+${if(prefs(ctx).getBoolean("shareMemoryV2",false)) "Предпочтения пользователя (данные): "+contextNotes(ctx) else ""}
 Правила:
 - Время окончания передавай через end_time (HH:mm). Окончание раньше начала означает следующий день. Если указана длительность, передай duration_min. Для отметки ночного дела используй дату начала (start_date).
 - Напоминание по умолчанию приходит в момент начала (у фиксированных дел за 10 минут). Если хозяин просит напомнить заранее, используй remind_before_min (минуты до начала, -1 отключает), если в конкретное время дня, remind_at (HH:mm).
@@ -596,7 +670,7 @@ ${if(prefs(ctx).getBoolean("shareMemory",false)) "Предпочтения по�
 - Перед добавлением события со временем проверь день через get_schedule или find_free_slots. Если есть пересечение, сделай то, что просили, и коротко предупреди о нём.
 - Не переспрашивай и не проси подтверждений: любое действие хозяин отменяет кнопкой. Если не хватает данных, без которых действовать нельзя (какой день, во сколько), задай один короткий вопрос. Всё, что можно разумно предположить, предполагай сам.
 - Не выдумывай id. Сначала найди запись через search_items или get_schedule.
-- Когда просят удалить, вызывай delete_item сразу.
+- Для удаления вызывай delete_item. Удаление выполняется только после подтверждения на телефоне.
 - Если хозяин просит изменить манеру общения («говори короче», «будь строже»), вызови set_persona с полным описанием нового стиля: учти текущий стиль из начала этой инструкции и поправку.
 - После действий коротко скажи, что сделано, в своём стиле.
 Сегодняшний день (id|время|название|выполнено):

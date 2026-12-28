@@ -98,6 +98,10 @@ class LocalAlerts:NotificationListenerService(){
 }
 
 fun memory(c:Context)=prefs(c).getString("memory","").orEmpty().take(1200)
+private val sections=mapOf("memory" to "Предпочтения","projects" to "Проекты","goals" to "Цели","routine" to "Режим дня")
+fun contextNotes(c:Context)=sections.mapNotNull{(k,title)->
+    prefs(c).getString(k,"").orEmpty().take(1200).takeIf{it.isNotBlank()}?.let{"$title · $it"}
+}.joinToString("\n")
 fun advice(all:List<Item>):String{
     val a=analytics(all,7)
     if(a.scheduledTotal==0 && a.tasksOverdue==0)return "Здесь можно распределить задачи, настроить память и голосовые команды."
@@ -119,16 +123,41 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         if(!p.getBoolean("phone",true))return reply("Команды телефона выключены.")
         JarvisPhoneActions(c).execute(cmd)?.let{return reply(it)}
     }
+    if(t in setOf("сколько времени","который час"))return reply(LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")))
+    if(t in setOf("что сейчас","что дальше","что у меня дальше","что у меня сейчас")){
+        val now=LocalTime.now().toSecondOfDay()/60
+        val day=dayEntries(repo.all(),LocalDate.now()).filter{!it.done}
+        val current=t.endsWith("сейчас")
+        val item=if(current)day.lastOrNull{it.activeAt(now)} else day.firstOrNull{(it.start?:0)>now}
+        return reply(item?.let{it.timeLabel+" "+it.item.title}?:if(current)"Сейчас свободное время." else "Больше нет дел со временем.")
+    }
     if(t in listOf("мои уведомления","какие уведомления","уведомления"))return reply(LocalAlerts.summary(c))
+    if(t=="моя память" || t=="что ты помнишь")return reply(contextNotes(c).ifEmpty{"Память пуста."})
+    if(t=="итоги дня"){
+        val checks=dayEntries(repo.all(),LocalDate.now()).filter{!it.continued && it.item.needsCheck}
+        return reply(if(checks.isEmpty())"Сегодня не было дел с отметкой." else "За сегодня выполнено ${checks.count{it.done}} из ${checks.size}.")
+    }
+    if(t in setOf("сводка дня","план на сегодня","план на завтра")){
+        val tomorrow=t.endsWith("завтра")
+        val date=LocalDate.now().plusDays(if(tomorrow)1L else 0L)
+        val day=dayEntries(repo.all(),date).filter{!it.done}
+        return reply(day.take(6).joinToString(". "){it.timeLabel+" "+it.item.title}.ifBlank{if(tomorrow)"На завтра дел нет." else "На сегодня дел нет."})
+    }
     if(t=="мои предпочтения")return reply(memory(c).ifEmpty{"Память пуста."})
-    if(t=="очисти память"){p.edit().remove("memory").apply();return reply("Предпочтения удалены.")}
+    if(t=="очисти память"){val e=p.edit();sections.keys.forEach{e.remove(it)};e.apply();return reply("Память очищена.")}
     if(t.startsWith("запомни ")){
         val note=text.substringAfter("запомни",text.substringAfter("Запомни","")).trim(' ',':',',','.')
         if(note.isBlank())return reply("Скажи «запомни» и предпочтение.")
-        val m=(memory(c)+"\n"+note).trim()
+        val k=when(t.substringAfter("запомни ").substringBefore(" ")){
+            "проект"->"projects"
+            "цель"->"goals"
+            "режим"->"routine"
+            else->"memory"
+        }
+        val m=(p.getString(k,"").orEmpty()+"\n"+note).trim()
         if(m.length>1200)return reply("Память заполнена. Отредактируй её в разделе Jarvis.")
-        p.edit().putString("memory",m).apply()
-        return reply("Сохранено в предпочтениях.")
+        p.edit().putString(k,m).apply()
+        return reply("Сохранено · "+sections[k])
     }
     if(t=="отмени оформление"){
         val old=p.getString("previousSkin",null)?:return reply("Нет предыдущей темы.")
@@ -163,9 +192,9 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
 @Composable fun SmartPage(pad:PaddingValues,all:List<Item>,send:(String)->Unit){
     val c=LocalContext.current
     val p=prefs(c)
-    var notes by remember{mutableStateOf(memory(c))}
+
     var phone by remember{mutableStateOf(p.getBoolean("phone",true))}
-    var share by remember{mutableStateOf(p.getBoolean("shareMemory",false))}
+    var share by remember{mutableStateOf(p.getBoolean("shareMemoryV2",false))}
     var summary by remember{mutableStateOf("")}
     Column(Modifier.padding(pad).padding(horizontal=18.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Jarvis",fontSize=34.sp)
@@ -184,11 +213,20 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         listOf("Распланируй день","Распланируй завтра","Перестрой день").forEach{t->PermRow(t){send(t)}}
         }
         
+        ConversationSettings(c)
         Fold("Память"){
-        OutlinedTextField(notes,{notes=it.take(1200)},label={Text("Мои предпочтения")},modifier=Modifier.fillMaxWidth())
-        Row{Button({p.edit().putString("memory",notes).apply();Toast.makeText(c,"Сохранено",0).show()}){Text("Сохранить")}
-            TextButton({notes="";p.edit().remove("memory").apply()}){Text("Очистить")}}
-        SwitchRow("Учитывать в ИИ","Передавать предпочтения провайдеру при запросах. Они также входят в резервную копию.",share){share=it;p.edit().putBoolean("shareMemory",it).apply()}
+        Text("«Запомни цель — выучить английский», «запомни проект — ремонт», «что ты помнишь».",color=Dim)
+        sections.forEach{(k,title)->
+            Fold(title){
+                var value by remember(k){mutableStateOf(p.getString(k,"").orEmpty())}
+                OutlinedTextField(value,{value=it.take(1200)},modifier=Modifier.fillMaxWidth())
+                Row{
+                    Button({p.edit().putString(k,value).apply();Toast.makeText(c,"Сохранено",0).show()}){Text("Сохранить")}
+                    TextButton({value="";p.edit().remove(k).apply()}){Text("Очистить")}
+                }
+            }
+        }
+        SwitchRow("Учитывать в ИИ","Передавать все разделы памяти провайдеру при запросах. Они также входят в резервную копию.",share){share=it;p.edit().putBoolean("shareMemoryV2",it).apply()}
         }
         
         Fold("Команды телефона"){
@@ -202,6 +240,7 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         Button({summary=LocalAlerts.summary(c)}){Text("Мои уведомления")}
         Text(summary)
         }
+        MicrophoneSettings()
         Fold("Голосовая активация"){
         WakeControls()
         }

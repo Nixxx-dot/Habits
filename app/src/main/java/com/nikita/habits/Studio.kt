@@ -147,6 +147,8 @@ fun Modifier.tile()=shadow(Look.value.shadow.dp,Look.shape).clip(Look.shape).bac
     .then(if(Look.value.outline) Modifier.border(1.dp,Look.ink.copy(alpha=.45f),Look.shape) else Modifier)
 @Composable fun Feature(title:String, note:String, caption:String, fraction:Float?, check:(()->Unit)?=null, action:(()->Unit)?=null){
     val v=Look.value
+    val size=LocalBlockSize.current
+    val inset=listOf(9,16,24)[size].dp
     Box(Modifier.fillMaxWidth().tile().then(if(action!=null)Modifier.clickable(onClick=action) else Modifier)){
         val image=remember(v.picture){if(v.picture.isEmpty()) null else runCatching{
             val b=android.util.Base64.decode(v.picture,0)
@@ -158,8 +160,8 @@ fun Modifier.tile()=shadow(Look.value.shadow.dp,Look.shape).clip(Look.shape).bac
         if(image!=null)Image(image,null,Modifier.matchParentSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop,alpha=.27f)
         if(v.pattern==3) ThemeArt(v.design)
         else if(v.pattern!=0) androidx.compose.foundation.Canvas(Modifier.matchParentSize()){
-            val w=size.width
-            val h=size.height
+            val w=this.size.width
+            val h=this.size.height
             drawRect(Brush.horizontalGradient(listOf(Color.Transparent,Look.ink.copy(alpha=.14f))))
             for(i in 0..15){
                 if(v.pattern==1){
@@ -173,10 +175,10 @@ fun Modifier.tile()=shadow(Look.value.shadow.dp,Look.shape).clip(Look.shape).bac
         if(check!=null)Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(44.dp).background(Look.panel.copy(alpha=.88f),Look.shape)){
             Checkbox(false,{check()},Modifier.align(Alignment.Center),colors=CheckboxDefaults.colors(uncheckedColor=Look.ink))
         }
-        Column(Modifier.fillMaxWidth().padding(start=16.dp,top=16.dp,bottom=16.dp,end=if(check!=null)56.dp else if(v.pattern==3)48.dp else 16.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+        Column(Modifier.fillMaxWidth().padding(start=16.dp,top=inset,bottom=inset,end=if(check!=null)56.dp else if(v.pattern==3)48.dp else 16.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Text(caption,color=Look.ink,fontSize=13.sp,fontFamily=Mono)
-            Text(title,fontSize=23.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
-            if(note.isNotBlank()) Text(note,color=Color.LightGray,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(title,fontSize=listOf(19,23,27)[size].sp,fontWeight=FontWeight.Bold,maxLines=if(size==0)1 else 2,overflow=TextOverflow.Ellipsis)
+            if(note.isNotBlank()) Text(note,color=Color.LightGray,fontSize=14.sp,maxLines=listOf(1,2,5)[size],overflow=TextOverflow.Ellipsis)
             if(fraction!=null && v.progress!=3) {
                 val f by androidx.compose.animation.core.animateFloatAsState(fraction.coerceIn(0f,1f),tween(v.speed),label="time")
                 Spacer(Modifier.height(3.dp))
@@ -237,6 +239,7 @@ fun Modifier.tile()=shadow(Look.value.shadow.dp,Look.shape).clip(Look.shape).bac
         Text("$label  $x",Modifier.padding(top=9.dp))
         ArtSlider(x.toFloat(),{change(it.roundToInt())},valueRange=l.toFloat()..h.toFloat())
     }
+    LayoutEditor(c)
     val ps=Look.presets
     Text("Тема · "+v.name,Modifier.padding(top=14.dp,bottom=8.dp),color=Dim)
     ps.chunked(4).forEach { group ->

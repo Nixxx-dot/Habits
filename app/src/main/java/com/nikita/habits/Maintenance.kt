@@ -26,10 +26,13 @@ internal fun InputStream.limitedText(limit:Int=BACKUP_LIMIT):String {
     while(true){
         val n=read(b)
         if(n<0) break
-        require(result.size()+n<=limit)
+        if(result.size()+n>limit)throw ImportIssue("Размер файла превышает лимит ${limit/1048576} МБ.")
         result.write(b,0,n)
     }
-    return result.toString("UTF-8")
+    val data=result.toByteArray()
+    val charset=if(data.size>=2 && ((data[0].toInt()==-1 && data[1].toInt()==-2) ||
+        (data[0].toInt()==-2 && data[1].toInt()==-1)))Charsets.UTF_16 else Charsets.UTF_8
+    return charset.newDecoder().decode(java.nio.ByteBuffer.wrap(data)).toString()
 }
 
 class LifeApp:Application(){
@@ -103,7 +106,6 @@ internal object Maintenance {
                 scope.launch{
                     val text=withContext(Dispatchers.IO){runCatching{
                         val raw=f.inputStream().use{it.limitedText()}
-                        require(ItemRepository.get(c).previewImport(raw)!=null)
                         raw
                     }.getOrNull()}
                     if(text!=null)choose(text) else Toast.makeText(c,"Копия повреждена",1).show()
@@ -128,7 +130,7 @@ internal object Maintenance {
     fun flag(on:Boolean)=if(on)"да" else "нет"
     val notif=c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
     val exact=Build.VERSION.SDK_INT<31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
-    Text("4LIFE ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n"+
+    Text("4LIFE 1.2 · ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n"+
         "Уведомления: ${flag(notif)}\nТочные напоминания: ${flag(exact)}\n"+
         "Микрофон разрешён: ${flag(c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==0)}\n"+
         "Статистика: ${flag(ScreenTime.hasAccess(c))}\nМодель Vosk: ${flag(File(c.noBackupFilesDir,"ru022").isDirectory)}\n"+

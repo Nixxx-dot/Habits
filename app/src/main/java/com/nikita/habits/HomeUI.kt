@@ -90,31 +90,63 @@ fun TodayScreen(
     val next = current ?: pending.firstOrNull { it.start!! > now }
         ?: pending.firstOrNull { it.item.needsCheck }
 
-    val screenMin = remember(tick,today) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
+    val layout=homeLayout(ctx,clock.hour)
+    val profile=layoutIndex(ctx,clock.hour)
+    val jarvis=Modules.enabled(ctx,Screen.Smart)
+    val sizes=layout.associateWith{blockSize(ctx,profile,it)}
+    val screenMin = if("stats" !in layout) -1L else remember(tick,today) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
     val streak = remember(items, today) { dayStreak(items) }
     val name = remember(tick) { AiSettings(ctx).userName }
 
     LazyColumn(Modifier.padding(pad)) {
-        item {
+        if(!jarvis)item{Text("Сегодня",Modifier.padding(horizontal=20.dp,vertical=10.dp),fontSize=30.sp)}
+        else item(key="assistant") {
             AssistantHero(
                 assistant, name,
                 remaining = checkable.size - done,
-                modifier = if (assistant.messages.isEmpty() && !assistant.busy && assistant.pending == null)
+                modifier = if (!assistant.expanded || assistant.messages.isEmpty() && !assistant.busy && assistant.pending == null)
                     Modifier else Modifier.fillParentMaxHeight(0.72f)
             )
         }
-        item {
-            Dashboard(next, current != null, pending.firstOrNull { it.start!! > now && it != next },
-                todays, now, navigate, onEdit, onToggle)
+        if(FocusLog.current(ctx)!=null)item {
+            Dashboard("focus",next,false,null,todays,now,navigate,onEdit,onToggle)
         }
-        items(todays.filter{it!=next && (it.item.needsCheck || (it.end?:1440)>now)}, key = { it.key }) { x ->
-            Box(Modifier.padding(horizontal = 20.dp)) {
-                ItemRow(x, onToggle = { onToggle(x) }, onEdit = { onEdit(x.item) })
+        for(section in layout){
+        val size=sizes.getValue(section)
+        val inset=listOf(8,15,22)[size].dp
+        when(section){
+        "progress","free","inbox" -> item(key=section){
+            val caption=when(section){
+                "free"->{
+                    val gap=freeGaps(todays).firstOrNull{it.to-maxOf(it.from,now)>=15}
+                    if(gap==null)"Нет окон от 15 минут" else "Свободно · "+minToHhmm(maxOf(gap.from,now))+" – "+minToHhmm(gap.to)
+                }
+                "inbox"->"Входящие · "+items.count{it.inInbox}
+                else->"Выполнено · $done из ${checkable.size}"
+            }
+            Column(Modifier.padding(horizontal=18.dp,vertical=6.dp).fillMaxWidth().tile().clickable{
+                navigate(if(section=="inbox")Screen.Inbox else Screen.Base)
+            }.padding(inset)){
+                Text(caption,fontSize=listOf(15,18,21)[size].sp,color=Look.ink)
+                if(section=="progress" && checkable.isNotEmpty()){
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(progress={done.toFloat()/checkable.size},modifier=Modifier.fillMaxWidth())
+                }
             }
         }
-        item {
+        "tip" -> item { Text(remember(items,today){advice(items)},Modifier.padding(18.dp).tile().padding(inset)) }
+        "current","summary" -> item(key="widget-$section") {
+            CompositionLocalProvider(LocalBlockSize provides size){Dashboard(section,next, current != null, pending.firstOrNull { it.start!! > now && it != next },
+                todays, now, navigate, onEdit, onToggle)}
+        }
+        "list" -> items(todays.filter{(it!=next || "current" !in layout) && (it.item.needsCheck || (it.end?:1440)>now)}, key = { it.key }) { x ->
+            Box(Modifier.padding(horizontal = 20.dp)) {
+                CompositionLocalProvider(LocalBlockSize provides size){ItemRow(x, onToggle = { onToggle(x) }, onEdit = { onEdit(x.item) })}
+            }
+        }
+        "stats" -> item {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 20.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = inset),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
@@ -129,8 +161,10 @@ fun TodayScreen(
                     Text("$streak дн", fontFamily = Mono, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            Spacer(Modifier.height(80.dp))
         }
+        }
+        }
+        item { Spacer(Modifier.height(80.dp)) }
     }
 }
 
@@ -140,7 +174,7 @@ fun ItemRow(entry: DayEntry, onToggle: () -> Unit, onEdit: () -> Unit) {
     val done = entry.done
     val boxColor by animateColorAsState(if (done) Look.ink else Color.Transparent, tween(Look.value.speed), label = "check")
     Column(Modifier.clickable(onClick = onEdit)) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(vertical = listOf(6,14,22)[LocalBlockSize.current].dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.width(72.dp)) {
                 Text(
                     x.time ?: "—", fontFamily = Mono, fontSize = 15.sp,

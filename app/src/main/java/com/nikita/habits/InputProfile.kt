@@ -1,0 +1,124 @@
+package com.nikita.habits
+
+import android.content.Context
+import android.media.*
+import kotlinx.coroutines.ensureActive
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+
+internal object InputProfile {
+    var route by mutableStateOf("")
+    fun source(c:Context)=if(prefs(c).getString("inputMode","")=="speech")
+        MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.MIC
+
+    fun preferred(c:Context):AudioDeviceInfo? {
+        val mode=prefs(c).getString("inputRoute","auto")
+        val devices=c.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
+        return when(mode){
+            "phone" -> devices.firstOrNull{it.type==AudioDeviceInfo.TYPE_BUILTIN_MIC}
+            "headset" -> devices.firstOrNull{it.type in listOf(AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET,AudioDeviceInfo.TYPE_BLUETOOTH_SCO,AudioDeviceInfo.TYPE_BLE_HEADSET)}
+            else -> null
+        }
+    }
+    fun describe(d:AudioDeviceInfo?)=when(d?.type){
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Телефон"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Проводная гарнитура"
+        AudioDeviceInfo.TYPE_USB_HEADSET,AudioDeviceInfo.TYPE_USB_DEVICE -> "USB"
+        else -> "Выбор Android"
+    }
+}
+
+@Composable fun MicrophoneSettings(){
+    val c=LocalContext.current
+    val p=prefs(c)
+    var target by remember{mutableStateOf(p.getString("inputRoute","auto"))}
+    var speech by remember{mutableStateOf(p.getString("inputMode","")=="speech")}
+    var sensitive by remember{mutableStateOf(p.getString("sensitivity","")=="high")}
+    Fold("Микрофон и Live"){
+        Text("Изменения применятся при следующем запуске записи. Android может выбрать другой вход.",color=Dim)
+        for((id,title) in listOf("auto" to "Автоматически","phone" to "Телефон","headset" to "Гарнитура")){
+            PermRow((if(id==target)"✓  " else "")+title){target=id;p.edit().putString("inputRoute",id).apply()}
+        }
+        SwitchRow("Обработка речи Android","По умолчанию используется обычный микрофон.",speech){
+            speech=it;p.edit().putString("inputMode",if(it)"speech" else "mic").apply()
+        }
+        SwitchRow("Тихий голос","Повышает чувствительность Live. В шумной комнате возможны лишние срабатывания.",sensitive){
+            sensitive=it;p.edit().putString("sensitivity",if(it)"high" else "normal").apply()
+        }
+        var accurate by remember{mutableStateOf(p.getString("whisper","")=="accurate")}
+        SwitchRow("Точное распознавание","Whisper Large V3 вместо Turbo для всех сетевых режимов. Ответ может занять больше времени.",accurate){
+            accurate=it
+            p.edit().putString("whisper",if(it)"accurate" else "fast").apply()
+        }
+        var pause by remember{mutableFloatStateOf((p.getString("pauseMs","1200")?.toIntOrNull()?:1200).coerceIn(600,2200).toFloat())}
+        Text("Пауза в конце фразы · ${pause.toInt()} мс")
+        ArtSlider(pause,{pause=(it/100f).toInt()*100f},600f..2200f){
+            p.edit().putString("pauseMs",pause.toInt().toString()).apply()
+        }
+        Meter(c)
+        Text("Последний вход · "+InputProfile.route.ifBlank{"ещё нет записи"},color=Dim)
+        TextButton({Speaker.speak(c,"Я Джарвис. Проверка голоса.")}){Text("Проверить голос")}
+        if(!AiSettings(c).ttsEnabled || Modes.effective(c)==Mode.QUIET)Text("Для голосовых ответов включи озвучку и выйди из тихого режима.")
+    }
+}
+
+@Composable
+private fun Meter(c:Context){
+    var active by remember{mutableStateOf(false)}
+    var status by remember{mutableStateOf("")}
+    var value by remember{mutableFloatStateOf(0f)}
+    val owner=androidx.compose.ui.platform.LocalLifecycleOwner.current
+    val token=remember{Any()}
+    DisposableEffect(owner){
+        val obs=androidx.lifecycle.LifecycleEventObserver{_,e->
+            if(e==androidx.lifecycle.Lifecycle.Event.ON_STOP)active=false
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose{owner.lifecycle.removeObserver(obs)}
+    }
+    val permission=androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ){if(it)active=true else status="Разреши доступ к микрофону."}
+    LaunchedEffect(active){
+        if(!active)return@LaunchedEffect
+        if(!Microphone.claim(token)){
+            status="Микрофон занят."
+            active=false
+            return@LaunchedEffect
+        }
+        try{
+            status="Произнеси пару слов"
+            var peak=0.0
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                Microphone.read(c){rec->
+                    val frame=ShortArray(800)
+                    repeat(120){
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val n=rec.read(frame,0,frame.size)
+                        check(n>0)
+                        val rms=level(frame,n)
+                        peak=maxOf(peak,rms)
+                        value=(kotlin.math.sqrt(rms/3500.0)).toFloat().coerceIn(0f,1f)
+                        InputProfile.route=InputProfile.describe(rec.routedDevice)
+                    }
+                }
+            }
+            status=when{
+                peak<80 -> "Очень тихо. Проверь выбранный вход."
+                peak<240 -> "Слабый сигнал. Попробуй «Тихий голос»."
+                else -> "Сигнал есть · "+InputProfile.route
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){status="Ошибка микрофона. Проверь разрешения."}
+        finally{Microphone.release(token);active=false;value=0f}
+    }
+    if(active)LinearProgressIndicator(progress={value})
+    if(status.isNotEmpty())Text(status,color=Dim)
+    TextButton({
+        if(active){active=false;status=""}
+        else permission.launch(android.Manifest.permission.RECORD_AUDIO)
+    }){Text(if(active)"Остановить тест" else "Проверить микрофон · 6 с")}
+}

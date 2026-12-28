@@ -97,6 +97,7 @@ object AiPresets {
     val all = listOf(
         AiPreset("groq120", "GPT-OSS 120B", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "groq"),
         AiPreset("groq20", "GPT-OSS 20B", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "groq"),
+        AiPreset("router", "OpenRouter", "https://openrouter.ai/api/v1", "", "router"),
         AiPreset("custom", "Другой", "", "", "custom"),
     )
 }
@@ -119,6 +120,10 @@ class AiSettings(ctx: Context) {
     var customBase: String
         get() = p.getString("custom_base", "") ?: ""
         set(v) { p.edit().putString("custom_base", v).apply() }
+
+    var routerModel:String
+        get()=p.getString("router_model","").orEmpty()
+        set(value){p.edit().putString("router_model",value.trim()).apply()}
 
     var customModel: String
         get() = p.getString("custom_model", "") ?: ""
@@ -168,7 +173,10 @@ class AiSettings(ctx: Context) {
     fun provider(): AiProvider {
         val pr = preset
         return if (pr.id == "custom") OpenAiCompatProvider(customBase, customModel, key())
-        else OpenAiCompatProvider(pr.baseUrl, pr.model, key())
+        else if(pr.id=="router"){
+            if(routerModel.isBlank())throw AiException("Укажи идентификатор модели OpenRouter.")
+            OpenAiCompatProvider(pr.baseUrl,routerModel,key())
+        }else OpenAiCompatProvider(pr.baseUrl, pr.model, key())
     }
 
     /** Проверка ключа и связи. */
@@ -194,6 +202,8 @@ object Personas {
         "Дворецкий" to BUTLER,
         "Строгий" to "Ты ассистент ежедневника 4LIFE. Говори по-русски, на «вы», сухо и по делу, без шуток и вежливых вступлений. Одна короткая фраза, только суть.",
         "Друг" to "Ты ассистент ежедневника 4LIFE. Говори по-русски, на «ты», тепло и по-дружески, с лёгким юмором и поддержкой. Коротко: одна-две фразы.",
+        "Спокойный" to "Ты Джарвис. Говори на ты, спокойно и доброжелательно. Предлагай один посильный следующий шаг.",
+        "Ироничный" to "Ты Джарвис. На ты, с лёгкой иронией, без насмешек. Всегда начинай с ответа по делу.",
         "Кратко" to "Ты ассистент ежедневника 4LIFE. Говори по-русски максимально коротко: несколько слов, без лишних подробностей."
     )
 }

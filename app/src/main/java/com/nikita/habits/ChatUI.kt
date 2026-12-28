@@ -114,6 +114,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
     var input by remember { mutableStateOf("") }
+    var starting by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
     val recorder = remember { VoiceRecorder(ctx) }
@@ -125,14 +126,18 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         in 18..22 -> "Добрый вечер"
         else -> "Доброй ночи"
     }
-    LaunchedEffect(a.messages.size, a.busy, a.pending) { scroll.animateScrollTo(scroll.maxValue) }
+    LaunchedEffect(a.expanded,a.messages.lastOrNull(), a.busy, a.pending) { scroll.animateScrollTo(scroll.maxValue) }
     // live не должен слушать, когда приложение свёрнуто или экран закрыт
     DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) a.stopLive() }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) {
+            a.stopLive()
+            recorder.stop()?.delete()
+            recording=false
+        } }
         owner.lifecycle.addObserver(obs)
         onDispose {
             owner.lifecycle.removeObserver(obs)
-            recorder.stop()
+            recorder.stop()?.delete()
             a.stopLive()
         }
     }
@@ -147,10 +152,18 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
     }
 
     fun startRecording() {
-        if(WakeService.running){toast("Сначала останови фоновый микрофон в разделе Jarvis");return}
+        if(starting || a.liveOn)return
+        starting=true
         Speaker.stop()
-        recording = recorder.start()
-        if (!recording) toast("Не удалось включить микрофон")
+        scope.launch{
+            try {
+                recording=recorder.start()
+                if(!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
+                    recorder.stop()?.delete()
+                    recording=false
+                }else if(!recording)toast("Микрофон занят. Попробуй ещё раз.")
+            }finally{starting=false}
+        }
     }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -169,16 +182,15 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         }
         transcribing = true
         scope.launch {
-            val r = Whisper.transcribe(ctx, file)
-            transcribing = false
+            val r=try{Whisper.transcribe(ctx,file)}finally{file.delete();transcribing=false}
             r.onSuccess { text ->
-                if (text.isBlank()) toast("Не расслышала, повтори") else a.send(text, spoken = true)
+                if (!usableTranscript(text)) toast("Не расслышал, повтори") else a.send(text, spoken = true)
             }.onFailure { e -> toast(e.message ?: "Ошибка распознавания") }
         }
     }
 
     fun onMic() {
-        if (a.busy || transcribing) return
+        if ((a.busy && !recording) || transcribing || starting) return
         when {
             recording -> stopAndSend()
             ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> startRecording()
@@ -187,7 +199,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
     }
 
     fun toggleLive() {
-        if(WakeService.running){toast("Сначала останови фоновый микрофон в разделе Jarvis");return}
+        if(starting)return
         when {
             a.liveOn -> a.stopLive()
             recording || transcribing -> toast("Сначала закончи обычную запись")
@@ -200,11 +212,12 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         if (VoiceRequest.pending) { VoiceRequest.pending = false; if (!a.liveOn) toggleLive() }
     }
     val status = when {
-        recording -> "● слушаю… нажми ещё раз, чтобы отправить"
+        starting -> "Подключаю микрофон…"
+        recording -> "● "+InputProfile.route+" · нажми ещё раз для отправки"
         transcribing || a.liveWorking -> "распознаю…"
         a.liveOn && a.liveHearing -> "● слышу"
         a.liveOn && a.busy -> "думаю…"
-        a.liveOn -> "● live: говори, я слушаю"
+        a.liveOn -> "● Live · "+InputProfile.route+" · слушаю"
         else -> null
     }
 
@@ -263,7 +276,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
                 )
             }
         }
-        if (a.messages.isEmpty() && !a.busy && a.pending == null) {
+        if (!a.expanded || (a.messages.isEmpty() && !a.busy && a.pending == null)) {
             Spacer(Modifier.height(2.dp))
         } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
             a.messages.forEachIndexed { i, msg -> ChatBubble(msg) { a.undoLine(i) } }
@@ -280,7 +293,8 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Осталось · $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            if(a.messages.isEmpty())Text("Осталось · $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            else Text(if(a.expanded)"Свернуть чат" else "Чат · "+a.messages.size,Modifier.clickable{a.expanded=!a.expanded}.padding(vertical=11.dp),color=Look.ink,fontSize=13.sp)
             Text(if (a.liveOn) "Остановить диалог" else "Голосовой диалог",Modifier.clickable{toggleLive()}.padding(vertical=10.dp),fontSize=13.sp,color=Look.ink)
 
         }

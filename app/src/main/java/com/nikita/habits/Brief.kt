@@ -59,6 +59,15 @@ object Brief {
         }.maxByOrNull { it.to - it.from }?.let {
             lines.add("Свободно ${minToHhmm(it.from)}–${minToHhmm(it.to)}")
         }
+        val jarvis=Modules.enabled(ctx,Screen.Smart)
+        if(morning && jarvis && prefs(ctx).getString("briefTips","off")=="on" && all.isNotEmpty()){
+            val week=analytics(all,7)
+            if(week.scheduledTotal>0 || week.tasksOverdue>0)lines.add(advice(all))
+        }
+        if(jarvis && prefs(ctx).getString("briefVoice","off")=="on" && !Microphone.manual){
+            val intro=if(morning)"Доброе утро. " else "Итоги дня. "
+            Speaker.say(ctx,intro+lines.joinToString(". "){it.trimEnd('.',':')},ttlMs=60000L)
+        }
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("brief", "Сводки", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(

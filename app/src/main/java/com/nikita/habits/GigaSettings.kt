@@ -48,6 +48,17 @@ internal object GigaPrefs {
 internal fun GigaBriefSettings(ctx: Context) {
     val dialogContext = LocalContext.current
     Text("Сводки", fontFamily = Mono)
+    val storage=prefs(ctx)
+    var tips by remember{mutableStateOf(storage.getString("briefTips","off")=="on")}
+    var voice by remember{mutableStateOf(storage.getString("briefVoice","off")=="on")}
+    SwitchRow("Совет на день","К утренней сводке добавится подсказка по делам за неделю.",tips){
+        tips=it
+        storage.edit().putString("briefTips",if(it)"on" else "off").apply()
+    }
+    SwitchRow("Читать сводки вслух","В фоновом режиме Jarvis с включённой озвучкой. Учитываются тихие часы и настройка наушников.",voice){
+        voice=it
+        storage.edit().putString("briefVoice",if(it)"on" else "off").apply()
+    }
     listOf("morning" to "Утро", "evening" to "Вечер").forEach { (kind, label) ->
         key(kind) {
             var enabled by remember { mutableStateOf(GigaPrefs.briefEnabled(ctx, kind)) }

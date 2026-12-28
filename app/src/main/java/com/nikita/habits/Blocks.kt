@@ -77,7 +77,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 
-@Composable fun Dashboard(next:DayEntry?,active:Boolean,after:DayEntry?,day:List<DayEntry>,now:Int,
+@Composable fun Dashboard(section:String,next:DayEntry?,active:Boolean,after:DayEntry?,day:List<DayEntry>,now:Int,
     navigate:(Screen)->Unit, edit:(Item)->Unit, toggle:(DayEntry)->Unit){
     val v=Look.value
     val hh=day.filter{!it.continued && it.item.type==ItemType.HABIT && it.item.needsCheck}
@@ -85,16 +85,18 @@ import androidx.compose.foundation.gestures.calculateZoom
     val focus=FocusLog.current(ctx)
     var habits by remember{mutableStateOf(false)}
     Column(Modifier.padding(horizontal=18.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(v.gap.dp)){
+        if(section=="current"){
         if(next!=null){
             val x=next.item
             val left=(x.endMin()!! - now - if(next.continued) DAY_MIN else 0)
             val label=if(active)"Сейчас · ещё "+hm(left.toLong()) else if(next.start!!<now)"Осталось выполнить" else "Дальше · "+next.timeLabel
             Feature(x.title,x.note,label,if(active)1f-left.toFloat()/(x.durationMin?:15) else null, check=if(x.needsCheck)({toggle(next)}) else null){edit(x)}
         }else Feature("Свободное время","Открыть расписание","Сегодня",null){navigate(Screen.Base)}
-        if(v.small)Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(v.gap.dp)){
+        }
+        if(section=="summary" && v.small)Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(v.gap.dp)){
             for(i in 0..1){
                 val habit=(i==0)!=v.reverse
-                Column(Modifier.weight(1f).fillMaxHeight().tile().clickable{if(habit)habits=true else navigate(Screen.Base)}.padding(12.dp)){
+                Column(Modifier.weight(1f).fillMaxHeight().tile().clickable{if(habit)habits=true else navigate(Screen.Base)}.padding(listOf(8,12,18)[LocalBlockSize.current].dp)){
                     Text(if(habit)"Привычки" else "Затем",color=Dim,fontSize=13.sp)
                     Text(if(habit) (if(hh.isEmpty())"—" else "${hh.count{it.done}} из ${hh.size}") else after?.timeLabel?:"—",color=Look.ink,fontSize=22.sp)
                     if(habit){Spacer(Modifier.height(6.dp));if(hh.isEmpty()) Text("Нет на сегодня",fontSize=13.sp) else Segments(hh.size,hh.count{it.done},6.dp)}
@@ -102,7 +104,7 @@ import androidx.compose.foundation.gestures.calculateZoom
                 }
             }
         }
-        if(focus!=null)Text("●  Фокус идёт · "+focus.optString("title"),Modifier.fillMaxWidth().clickable{navigate(Screen.Focus)}.padding(8.dp),color=Look.ink)
+        if(section=="focus" && focus!=null)Text("●  Фокус идёт · "+focus.optString("title"),Modifier.fillMaxWidth().clickable{navigate(Screen.Focus)}.padding(8.dp),color=Look.ink)
         if(habits)AlertDialog(onDismissRequest={habits=false},title={Text("Привычки")},text={
             Column(Modifier.verticalScroll(rememberScrollState())){
                 if(hh.isEmpty())Text("Сегодня привычек нет")

@@ -130,12 +130,43 @@ private suspend fun installModel(c:Context)=withContext(Dispatchers.IO){
     var loading by remember{mutableStateOf(false)}
     var installed by remember{mutableStateOf(modelDir(c).isDirectory)}
     fun start(){
+        if(c.getSharedPreferences("wake_policy",0).getBoolean("dialog",false) && AiSettings(c).groqKey().isBlank()){
+            WakeService.status="Добавь ключ Groq в настройках модели или выключи сетевой диалог."
+            return
+        }
         runCatching{c.startForegroundService(Intent(c,WakeService::class.java))}.onFailure{WakeService.status="Система запретила запуск"}
     }
     val mic=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(it)start() else WakeService.status="Нет разрешения на микрофон"}
-    Text("Фраза «Джарвис» · эксперимент",fontSize=22.sp)
-    Text("Vosk слушает непрерывно на телефоне. Звук не сохраняется и не отправляется. Расход батареи не измерен. Скажи «Джарвис», после паузы — «громче», «пауза», «следующий трек», «заряд телефона» или «что дальше». Для ответа вслух включи озвучку. При блокировке доступны только музыка и заряд.",color=Dim)
-    Text(WakeService.status,color=Look.ink)
+    val policy=remember{c.getSharedPreferences("wake_policy",0)}
+    var online by remember{mutableStateOf(policy.getBoolean("dialog",false))}
+    var follow by remember{mutableStateOf(policy.getBoolean("follow",true))}
+    var cues by remember{mutableStateOf(policy.getBoolean("signals",true))}
+    var privateRead by remember{mutableStateOf(policy.getBoolean("privateRead",false))}
+    Text(WakeService.status,color=Look.ink,fontSize=18.sp)
+    Text("Vosk определяет имя на телефоне. Скажи «Джарвис», дождись сигнала и задай вопрос. Микрофон работает до остановки через уведомление или здесь.",color=Dim)
+    if(!WakeService.running){
+        SwitchRow("Диалог после имени","После активации запись фразы уходит в Groq Whisper, текст и контекст — выбранной модели. Нужен ключ Groq. Возможны ошибочные активации.",online){
+            online=it;policy.edit().putBoolean("dialog",it).apply()
+        }
+        if(online){
+            SwitchRow("Продолжать 10 секунд","После ответа можно задать следующий вопрос без имени. Скажи «хватит», чтобы вернуться к ожиданию.",follow){
+                follow=it;policy.edit().putBoolean("follow",it).apply()
+            }
+        }
+        SwitchRow("Расписание при блокировке","При подключённых наушниках разрешить чтение ближайших дел вслух. Изменения требуют разблокировки.",privateRead){
+            privateRead=it;policy.edit().putBoolean("privateRead",it).apply()
+        }
+    } else Text(if(online)"Диалог с Jarvis · Whisper" else "Локальные команды · Vosk",color=Dim)
+    if(!online)Text("Локально работают время, заряд, музыка, громкость, «что сейчас» и «что дальше».",color=Dim)
+    SwitchRow("Звуковые сигналы","Начало и конец ожидания команды.",cues){
+        cues=it;policy.edit().putBoolean("signals",it).apply()
+    }
+    if(WakeService.lastAnswer.isNotBlank())Text("Последний ответ · "+WakeService.lastAnswer,color=Dim)
+    var feedback by remember{mutableStateOf(prefs(c).getString("wakeReply","yes")=="yes")}
+    SwitchRow("Отвечать вслух","Использует системный голос. Учитывает тихий режим и общую озвучку.",feedback){
+        feedback=it;prefs(c).edit().putString("wakeReply",if(it)"yes" else "no").apply()
+    }
+    if(!AiSettings(c).ttsEnabled || Modes.effective(c)==Mode.QUIET)Text("Сейчас голос отключён. Проверь режим и настройки озвучки.")
     if(!installed)Button({
         loading=true
         scope.launch{
@@ -152,77 +183,237 @@ private suspend fun installModel(c:Context)=withContext(Dispatchers.IO){
 }
 class WakeService:Service(){
     companion object{
+        var lastAnswer by mutableStateOf("")
         var running by mutableStateOf(false)
         var status by mutableStateOf("Отключено")
     }
-    private val job=CoroutineScope(SupervisorJob()+Dispatchers.Main)
+    private val job=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val policy by lazy { getSharedPreferences("wake_policy",0) }
+    private var online=false
+    private lateinit var notice:Notification.Builder
+    private var answering=false
+    private var tone:android.media.ToneGenerator?=null
+    private val standby="Ожидаю «Джарвис»"
+
     override fun onBind(i:Intent?)=null
+
+    private fun show(value:String){
+        if(!running || value==status)return
+        status=value
+        runCatching{getSystemService(NotificationManager::class.java).notify(805,notice.setContentText(value).build())}
+    }
+
+    private fun signal(done:Boolean=false){
+        if(!policy.getBoolean("signals",true)||Modes.effective(this)==Mode.QUIET)return
+        runCatching{
+            if(tone==null)tone=android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC,30)
+            tone?.startTone(if(done)android.media.ToneGenerator.TONE_PROP_BEEP2 else android.media.ToneGenerator.TONE_PROP_BEEP,90)
+        }
+    }
+
     override fun onStartCommand(i:Intent?,flags:Int,id:Int):Int{
         if(i?.action=="stop"){stopSelf();return START_NOT_STICKY}
         if(running)return START_NOT_STICKY
+        online=policy.getBoolean("dialog",false)
         val stop=PendingIntent.getService(this,83,Intent(this,WakeService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
+        val open=PendingIntent.getActivity(this,84,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("wake","Голосовая активация",NotificationManager.IMPORTANCE_LOW))
-        val note=Notification.Builder(this,"wake").setSmallIcon(R.drawable.ic_mic).setContentTitle("Jarvis · микрофон включён")
-            .setContentText("Локальное распознавание").setOngoing(true)
-            .addAction(Notification.Action.Builder(R.drawable.ic_stop,"Остановить",stop).build()).build()
-        try{startForeground(805,note)}catch(e:Exception){status="Недоступно";stopSelf();return START_NOT_STICKY}
+        notice=Notification.Builder(this,"wake").setSmallIcon(R.drawable.ic_mic)
+            .setContentTitle(if(online)"Jarvis · голосовой диалог" else "Jarvis · локальные команды")
+            .setContentIntent(open).setContentText("Запуск микрофона…").setOnlyAlertOnce(true).setOngoing(true)
+            .addAction(Notification.Action.Builder(R.drawable.ic_stop,"Остановить",stop).build())
+        try{startForeground(805,notice.build())}catch(e:Exception){status="Недоступно";stopSelf();return START_NOT_STICKY}
         running=true
         status="Запуск…"
-        job.launch{
-            try{withContext(Dispatchers.IO){listen()}}
-            catch(e:CancellationException){throw e}
-            catch(e:Throwable){status="Ошибка микрофона или модели: "+e.javaClass.simpleName;stopSelf()}
+        lastAnswer=""
+        job.launch(Dispatchers.IO){
+            try{
+                org.vosk.Model(modelDir(this@WakeService).absolutePath).use{model->
+                    org.vosk.Recognizer(model,16000f,grammar).use{rec->runLoop(rec)}
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Throwable){
+                Journal.record(this@WakeService,"Vosk",e)
+                status="Ошибка микрофона или модели · "+e.javaClass.simpleName
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
-    @android.annotation.SuppressLint("MissingPermission")
-    private suspend fun listen(){
-        val grammar="""["джарвис","джервис","громче","тише","пауза","включи музыку","следующий трек","предыдущий трек","заряд телефона","что дальше","[unk]"]"""
-        org.vosk.Model(modelDir(this).absolutePath).use{model->
-            org.vosk.Recognizer(model,16000f,grammar).use{rec->
-                val fmt=AudioFormat.ENCODING_PCM_16BIT
-                val ch=AudioFormat.CHANNEL_IN_MONO
-                val mic=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,ch,fmt,maxOf(16000,AudioRecord.getMinBufferSize(16000,ch,fmt)))
-                try{
-                    currentCoroutineContext().ensureActive()
-                    mic.startRecording()
-                    status="Ожидаю «Джарвис»"
-                    val data=ShortArray(1600)
-                    var until=0L
-                    while(currentCoroutineContext().isActive){
-                        val n=mic.read(data,0,data.size)
-                        check(n>0)
-                        if(Speaker.isSpeaking()){rec.reset();continue}
-                        val now=android.os.SystemClock.elapsedRealtime()
-                        if(until>0 && now>until){until=0;status="Ожидаю «Джарвис»"}
-                        if(!rec.acceptWaveForm(data,n))continue
-                        val raw=org.json.JSONObject(rec.result).optString("text").trim()
-                        if(raw.isBlank()||raw.contains("[unk]"))continue
-                        val phrase=raw.replaceFirst("джервис","джарвис")
-                        if(phrase=="джарвис"){until=now+8000;status="Жду команду · 8 с";continue}
-                        if(now>until && !phrase.startsWith("джарвис "))continue
-                        until=0
-                        withContext(Dispatchers.Main){
-                            val c=this@WakeService
-                            val answer=if(phrase.endsWith("что дальше")){
-                                if(getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked)"Разблокируй телефон"
-                                else{
-                                    val m=LocalTime.now().toSecondOfDay()/60
-                                    dayEntries(ItemRepository.get(c).all(),LocalDate.now()).firstOrNull{!it.done && (it.start?:0)>m}
-                                        ?.let{"${it.timeLabel} ${it.item.title}"}?:"Больше нет дел со временем."
-                                }
-                            }else if(prefs(c).getBoolean("phone",true))JarvisPhoneActions(c).execute(JarvisCommands.parse(phrase)) else null
-                            status=answer?:"Ожидаю «Джарвис»"
-                            if(answer!=null && Modes.effective(c)!=Mode.QUIET)Speaker.speak(c,answer)
-                        }
-                    }
-                }finally{runCatching{mic.stop()};mic.release()}
+
+    private val grammar="""["джарвис","джервис","громче","тише","пауза","включи музыку","следующий трек","предыдущий трек","заряд телефона","что дальше","что сейчас","который час","сколько времени","хватит","[unk]"]"""
+    private data class Input(val text:String="",val audio:ByteArray?=null,val restricted:Boolean=false)
+
+    private suspend fun runLoop(rec:org.vosk.Recognizer){
+        var follow=false
+        var failures=0
+        while(currentCoroutineContext().isActive){
+            if(!Microphone.enterBackground()){
+                follow=false
+                show("Пауза · микрофон занят приложением")
+                delay(160)
+                continue
+            }
+            val input=try{
+                rec.reset()
+                Microphone.read(this){capture(it,rec,follow)}
+            }catch(e:IllegalStateException){
+                if(++failures>3)throw e
+                show("Повторное подключение микрофона")
+                delay(350)
+                null
+            }finally{Microphone.leaveBackground()}
+            follow=false
+            if(input==null)continue
+            failures=0
+            if(input.audio==null && input.text.isEmpty()){
+                signal(true)
+                delay(240)
+                continue
+            }
+            try{
+                val text=if(input.audio==null)input.text else {
+                    show("Распознаю · Whisper")
+                    val file=speechFile(this,input.audio)
+                    try{Whisper.transcribe(this,file).getOrThrow()}finally{file.delete()}
+                }
+                currentCoroutineContext().ensureActive()
+                if(Microphone.manual)continue
+                val normalized=JarvisCommands.normalize(text)
+                if(!usableTranscript(normalized) || normalized=="джарвис"){
+                    signal(true)
+                    continue
+                }
+                if(JarvisCommands.parse(normalized)==JarvisCommand.STOP_DIALOGUE){
+                    Speaker.stop()
+                    signal(true)
+                    delay(240)
+                    continue
+                }
+                show("Jarvis обрабатывает запрос")
+                val restricted=input.restricted || locked()
+                val answer=withContext(Dispatchers.Main.immediate){
+                    if(restricted || locked())lockedAnswer(normalized)
+                    else if(!online)quickAnswer(normalized)
+                    else Conversation.get(this@WakeService).wake(text)
+                }
+                if(Microphone.manual)continue
+                val safe=if(!restricted && locked())"Разблокируй телефон для просмотра ответа." else answer
+                if(!restricted)lastAnswer=safe else lastAnswer=""
+                if(JarvisCommands.parse(normalized)!=JarvisCommand.STOP_SPEAKING)respond(safe,restricted && normalized in schedulePhrases)
+                follow=WakeWindow.afterReply(online,policy.getBoolean("follow",true),Microphone.manual)
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                Journal.record(this,"Голосовая команда",e)
+                lastAnswer=(e as? AiException)?.userMessage?:"Не удалось выполнить команду."
+                if(!Microphone.manual)respond(lastAnswer,false)
             }
         }
     }
+
+    private val schedulePhrases=setOf("что сейчас","что дальше","план на сегодня","сводка дня")
+    private fun canRead()=policy.getBoolean("privateRead",false) && Speaker.headphonesConnected(this)
+    private fun lockedAnswer(t:String):String{
+        val command=JarvisCommands.parse(t)
+        if(t in schedulePhrases && canRead())return quickAnswer(t)
+        if(t in listOf("который час","сколько времени") || command in setOf(
+            JarvisCommand.VOLUME_DOWN,JarvisCommand.VOLUME_UP,JarvisCommand.MUSIC_NEXT,
+            JarvisCommand.MUSIC_PAUSE,JarvisCommand.MUSIC_PLAY,JarvisCommand.MUSIC_PREVIOUS,
+            JarvisCommand.BATTERY_LEVEL))return quickAnswer(t)
+        return "Разблокируй телефон и повтори команду."
+    }
+
+    private fun quickAnswer(t:String)=localCommand(this,ItemRepository.get(this),t)?.text?:"Повтори команду."
+
+    private suspend fun respond(answer:String,privateRead:Boolean){
+        if(prefs(this).getString("wakeReply","yes")!="yes" || !AiSettings(this).ttsEnabled ||
+            Modes.effective(this)==Mode.QUIET || (privateRead && !canRead()))return
+        show("Отвечаю…")
+        answering=true
+        try{
+            withContext(Dispatchers.Main.immediate){Speaker.speak(this@WakeService,answer)}
+            while(Speaker.isSpeaking() && !Microphone.manual){
+                if(privateRead && !canRead()){Speaker.stop();break}
+                if(!privateRead && online && policy.getBoolean("follow",true) && Speaker.headphonesConnected(this))break
+                delay(80)
+            }
+            if(!Speaker.isSpeaking())delay(300)
+        }finally{answering=false}
+    }
+
+    /** Standby feeds Vosk only. A network clip starts after the activation cue. */
+    private suspend fun capture(mic:AudioRecord,rec:org.vosk.Recognizer,follow:Boolean):Input?{
+        val frame=ShortArray(320)
+        val gate=SpeechGate.from(this)
+        val window=WakeWindow(follow)
+        var restricted=locked()
+        var muteUntil=0L
+        var reads=0
+        var speaking=Speaker.isSpeaking()
+        fun arm(now:Long,seconds:Int){
+            window.arm(now,seconds)
+            restricted=locked()
+            gate.reset()
+            rec.reset()
+            show("Слушаю · $seconds с")
+            signal()
+            muteUntil=now+180
+        }
+        if(follow && !speaking)arm(android.os.SystemClock.elapsedRealtime(),10)
+        else show(if(follow)"Отвечаю · можно перебить" else standby)
+        var headset=false
+        while(currentCoroutineContext().isActive && !Microphone.manual){
+            val n=mic.read(frame,0,frame.size)
+            check(n>0)
+            if(reads++%25==0){
+                InputProfile.route=InputProfile.describe(mic.routedDevice)
+                headset=Speaker.headphonesConnected(this)
+            }
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(now<muteUntil)continue
+            if(Speaker.isSpeaking()){
+                speaking=true
+                if(!window.waiting || !headset)continue
+            }else if(speaking){
+                speaking=false
+                if(!gate.capturing){
+                    if(window.waiting)arm(now,10) else {rec.reset();muteUntil=now+350}
+                    continue
+                }
+            }
+            if(window.expired(now,gate.capturing))return Input()
+            if(online && window.waiting){
+                val started=gate.capturing
+                val audio=gate.feed(frame,n)
+                if(!started && gate.capturing){
+                    Speaker.stop()
+                    show("Слышу команду")
+                }
+                if(started && !gate.capturing && audio==null)show("Слушаю…")
+                if(audio!=null)return Input(audio=audio,restricted=restricted || locked())
+                continue
+            }
+            val final=rec.acceptWaveForm(frame,n)
+            if(!final && (!online || reads%5!=0))continue
+            val result=if(final)rec.result else rec.partialResult
+            val raw=org.json.JSONObject(result).optString(if(final)"text" else "partial").trim()
+                .replaceFirst("джервис","джарвис")
+            if(raw.isBlank())continue
+            if(online){
+                if(window.trigger(raw))arm(now,8)
+            }else if(raw=="джарвис")arm(now,8)
+            else if(window.acceptsLocal(raw))
+                return Input(raw,restricted=locked())
+        }
+        return null
+    }
+
     override fun onDestroy(){
         job.cancel()
         running=false
+        if(answering || online)Speaker.stop()
+        tone?.release()
+        tone=null
         if(!status.startsWith("Ошибка"))status="Отключено"
         super.onDestroy()
     }
