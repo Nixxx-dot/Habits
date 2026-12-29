@@ -91,6 +91,17 @@ internal object Updates {
         }
     }
 
+    private class DifferentSigner:Exception()
+    @Suppress("DEPRECATION")
+    fun signerLabel(c:Context):String=runCatching{
+        val flags=if(Build.VERSION.SDK_INT>=28)PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val current=c.packageManager.getPackageInfo(c.packageName,flags)
+        val signatures=if(Build.VERSION.SDK_INT>=28)current.signingInfo?.apkContentsSigners else current.signatures
+        requireNotNull(signatures).joinToString("\n"){sig->
+            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString(""){"%02x".format(it)}
+        }
+    }.getOrNull().orEmpty()
+
     @Suppress("DEPRECATION")
     private fun verify(c:Context,file:File,r:ReleaseInfo){
         val pm=c.packageManager
@@ -100,7 +111,8 @@ internal object Updates {
         val apk=requireNotNull(pm.getPackageArchiveInfo(file.absolutePath,flags))
         val code=if(Build.VERSION.SDK_INT>=28) apk.longVersionCode else apk.versionCode.toLong()
         require(apk.packageName==c.packageName && code==r.code.toLong() && code>BuildConfig.VERSION_CODE && apk.versionName==r.version)
-        require(!current.signers().isNullOrEmpty() && current.signers()==apk.signers())
+        require(!current.signers().isNullOrEmpty() && !apk.signers().isNullOrEmpty())
+        if(current.signers()!=apk.signers())throw DifferentSigner()
     }
 
     private fun load(c:Context,r:ReleaseInfo):File {
@@ -164,6 +176,9 @@ internal object Updates {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             status="Подтверди обновление в системном окне."
         } catch(e:CancellationException){ status="Загрузка прервана"; throw e }
+        catch(e:DifferentSigner){
+            status="У APK другой сертификат. Установка остановлена. Проверь ключ в Actions и сохрани внешнюю копию данных до переустановки."
+        }
         catch(e:Exception){
             Journal.record(c,"APK",e)
             status=if(status.startsWith("Сохраняю")) "Ошибка резервного копирования. Установка остановлена." else "Не удалось загрузить, проверить или открыть APK. Проверь сеть, свободное место и подпись."
@@ -177,7 +192,14 @@ internal object Updates {
     val r=Updates.latest
     val newer=r!=null && r.code>BuildConfig.VERSION_CODE
     Fold(if(newer) "Обновления · доступна ${r?.version}" else "Обновления"){
-        Text("4LIFE 1.5 · Сценарии\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
+        Text("4LIFE 1.7 · Intelligence & Awareness\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
+        Fold("Подпись установленной версии"){
+            val signature=remember{Updates.signerLabel(c)}
+            Text("Сравни SHA-256 сертификата с certificate SHA-256 в шаге Sign and verify APK в Actions.",color=Dim)
+            androidx.compose.foundation.text.selection.SelectionContainer{
+                Text(signature.ifBlank{"Сертификат недоступен."},fontFamily=Mono)
+            }
+        }
         if(BuildConfig.SOURCE_REPO.isBlank()) Text("В этой локальной сборке репозиторий не задан.")
         else {
             var auto by remember{mutableStateOf(p.getBoolean("auto",true))}

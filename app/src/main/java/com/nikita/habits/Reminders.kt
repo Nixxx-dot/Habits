@@ -111,6 +111,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val item = ItemRepository.get(ctx).find(id) ?: return
         val origin = intent.getStringExtra("origin")?.let { LocalDate.parse(it) } ?: LocalDate.now()
         if (!(item.needsCheck && item.isDone(origin))) show(ctx, item, origin)
+        else Awareness.recordReminder(ctx,item.id,"дело уже было отмечено")
         Reminders.schedule(ctx, item)   // следующее срабатывание
         TodayCard.refresh(ctx)
     }
@@ -160,7 +161,21 @@ class ReminderReceiver : BroadcastReceiver() {
             b.addAction(notifAction("Завтра", Reminders.actionIntent(ctx, Reminders.ACTION_TOMORROW, item.id)))
         }
         b.addAction(notifAction("Голосом в Jarvis", VoiceRequest.pendingIntent(ctx)))
-        nm.notify(item.id.hashCode(), b.build())
+        val why=when{
+            !nm.areNotificationsEnabled()->"уведомления выключены"
+            nm.getNotificationChannel(channel)?.importance==NotificationManager.IMPORTANCE_NONE->"канал отключён"
+            !Modules.enabled(ctx,Screen.Smart)->"Jarvis выключен"
+            !AiSettings(ctx).ttsEnabled->"озвучка отключена"
+            !Modes.canSpeakProactively(ctx)->"режим не разрешал озвучку"
+            AiSettings(ctx).headphonesOnly && !Speaker.headphonesConnected(ctx)->"не было наушников"
+            else->"запрос на озвучку передан, воспроизведение не подтверждено"
+        }
+        try{
+            nm.notify(item.id.hashCode(), b.build())
+            Awareness.recordReminder(ctx,item.id,why)
+        }catch(e:SecurityException){
+            Awareness.recordReminder(ctx,item.id,"Android не разрешил показать уведомление")
+        }
         // в фоновом режиме озвучиваем сами (в наушниках, по настройке)
         Speaker.say(
             ctx,

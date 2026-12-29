@@ -55,7 +55,7 @@ internal class ChatStore(ctx: Context) {
     fun save(lines:List<ChatLine>, turns:List<JSONObject>, provider:String){
         if(!enabled)return
         val visible=JSONArray()
-        lines.takeLast(40).forEach {
+        lines.takeLast(40).filterNot{it.privateLine}.forEach {
             visible.put(JSONObject().put("role",it.role.name).put("text",it.text.take(4000)))
         }
         val context=JSONArray(turns).toString()
@@ -73,12 +73,13 @@ internal class ChatStore(ctx: Context) {
         SwitchRow("Запоминать диалог","До 40 сообщений на телефоне. Отключение стирает сохранённую историю с диска.",saved){
             saved=it
             a.store.enabled=it
+            if(!it)Knowledge.clearArchive(ctx)
         }
         Text("Чат, диктовка, Live и голосовая активация используют один диалог. При смене провайдера контекст начинается заново.",color=Dim)
         androidx.compose.material3.TextButton({confirm=true},enabled=!a.busy){Text("Очистить диалог")}
         if(confirm)androidx.compose.material3.AlertDialog(
             onDismissRequest={confirm=false},title={Text("Удалить историю диалога?")},
-            text={Text("Записи расписания и разделы памяти сохранятся.")},
+            text={Text("Архив реплик удалится. Дела и вручную сохранённые записи останутся.")},
             confirmButton={androidx.compose.material3.TextButton({a.clearChat();confirm=false},enabled=!a.busy){Text("Удалить")}},
             dismissButton={androidx.compose.material3.TextButton({confirm=false}){Text("Отмена")}}
         )

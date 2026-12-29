@@ -90,25 +90,31 @@ fun TodayScreen(
     val next = current ?: pending.firstOrNull { it.start!! > now }
         ?: pending.firstOrNull { it.item.needsCheck }
 
+    Controls.revision;FocusLog.revision
     val layout=homeLayout(ctx,clock.hour)
     val profile=layoutIndex(ctx,clock.hour)
     val jarvis=Modules.enabled(ctx,Screen.Smart)
     val sizes=layout.associateWith{blockSize(ctx,profile,it)}
     val screenMin = if("stats" !in layout) -1L else remember(tick,today) { if (ScreenTime.hasAccess(ctx)) ScreenTime.today(ctx).sumOf { it.minutes } else -1L }
     val streak = remember(items, today) { dayStreak(items) }
-    val name = remember(tick) { AiSettings(ctx).userName }
+    val name = remember(tick,Controls.revision) { AiSettings(ctx).userName }
 
-    LazyColumn(Modifier.padding(pad)) {
+    val open=jarvis && (assistant.expanded || assistant.liveOn)
+    val keyboard=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+    val full=assistant.full || keyboard || androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<540
+    val feed=androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(open){if(open)feed.scrollToItem(0)}
+    LazyColumn(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding(),state=feed,userScrollEnabled=!open) {
         if(!jarvis)item{Text("Сегодня",Modifier.padding(horizontal=20.dp,vertical=10.dp),fontSize=30.sp)}
         else item(key="assistant") {
             AssistantHero(
                 assistant, name,
                 remaining = checkable.size - done,
-                modifier = if (!assistant.expanded || assistant.messages.isEmpty() && !assistant.busy && assistant.pending == null)
-                    Modifier else Modifier.fillParentMaxHeight(0.72f)
+                modifier = if (!open) Modifier else Modifier.fillParentMaxHeight(if(full)1f else .79f)
             )
         }
-        if(jarvis && !assistant.expanded && !assistant.liveOn)item(key="initiative"){
+        if(open && full)return@LazyColumn
+        if(jarvis && !open)item(key="initiative"){
             InitiativeCard(ctx,items,clock){assistant.send(it)}
         }
         if(FocusLog.current(ctx)!=null)item {

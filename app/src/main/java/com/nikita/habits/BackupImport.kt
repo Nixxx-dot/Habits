@@ -98,6 +98,9 @@ internal fun prepareBackup(text:String,repo:ItemRepository):ImportPreview{
                 }
             }
         }
+        if(settings.has("knowledge17"))runCatching{Knowledge.decode(settings.getJSONArray("knowledge17"))}.getOrElse{
+            throw ImportIssue("База знаний в копии повреждена. Данные не изменены.")
+        }
         result.put("settings",settings)
     }else if(!root.isNull("settings"))omitted++
     val json=result.toString()

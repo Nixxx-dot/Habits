@@ -254,14 +254,15 @@ fun App(repo: ItemRepository) {
 
     val assistant = remember { Conversation.get(ctx) }
     LaunchedEffect(Conversation.revision){refresh()}
+    LaunchedEffect(SectionSearch.route){SectionSearch.route?.let{screen=it.first}}
 
     ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = Look.bg, drawerShape = RectangleShape) {
                 Text(
-                    "4LIFE", fontFamily = Mono, fontSize = 13.sp, color = Dim,
-                    modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 20.dp)
+                    "4LIFE", fontFamily = Mono, fontSize = 18.sp, color = Look.ink,
+                    modifier = Modifier.padding(start = 20.dp, top = 22.dp, bottom = 14.dp)
                 )
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                 
@@ -270,9 +271,9 @@ fun App(repo: ItemRepository) {
                     val sel = s == screen
                     Box(
                         Modifier.fillMaxWidth()
-                            .background(if (sel) Look.ink else Look.bg)
+                            .padding(horizontal=10.dp,vertical=1.dp).background(if (sel) Look.ink else Look.bg,Look.shape)
                             .clickable { screen = s; scope.launch { drawer.close() } }
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
                     ) {
                         Text(
                             s.label + (if(s==Screen.Settings && (Updates.latest?.code?:0)>BuildConfig.VERSION_CODE)"  •" else "") + (if (s == Screen.Inbox && inboxCount > 0) "  $inboxCount" else ""), fontSize = 17.sp, fontWeight = FontWeight.Medium,
@@ -293,7 +294,8 @@ fun App(repo: ItemRepository) {
             containerColor = Look.bg,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
-                Row(
+                val keyboard=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+                if(!(screen==Screen.Today && assistant.expanded && Modules.enabled(ctx,Screen.Smart) && (assistant.full || keyboard)))Row(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -305,7 +307,10 @@ fun App(repo: ItemRepository) {
                     if (screen == Screen.Today) {
                         Text(realDay.format(DateTimeFormatter.ofPattern("EEE, d MMMM",Locale("ru"))),
                             modifier=Modifier.weight(1f),color=Dim,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    } else Spacer(Modifier.weight(1f))
+                    } else {
+                        TextButton({screen=Screen.Today}){Text("Сегодня",fontSize=14.sp)}
+                        Spacer(Modifier.weight(1f))
+                    }
                     if (screen != Screen.Search) IconButton(onClick={screen=Screen.Search}) {
                         Icon(Icons.Default.Search,contentDescription="Поиск",tint=Look.ink,modifier=Modifier.size(Look.value.icon.dp))
                     }
@@ -392,6 +397,7 @@ fun App(repo: ItemRepository) {
         }
     }
 
+    LibraryWindow()
     if (showEditor) ItemDialog(
         initial = editing,
         defaultType = newType,
@@ -477,7 +483,7 @@ fun WeekDots(days: List<Boolean>) {
 fun ScreenTimeScreen(ctx: Context, tick: Int, pad: PaddingValues) {
     val allowed = remember(tick) { ScreenTime.hasAccess(ctx) }
     Column(Modifier.padding(pad).padding(horizontal = 20.dp)) {
-        Text("Экранное время", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+        Text("Экранное время", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
         Spacer(Modifier.height(16.dp))
         if (!allowed) {
             Text("Нужен доступ к статистике использования.", color = Dim)
@@ -582,8 +588,10 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
     }
 
     Column(Modifier.padding(pad).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
-        Text("Настройки", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
-        Spacer(Modifier.height(20.dp))
+        Text("Настройки", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
+        Spacer(Modifier.height(12.dp))
+        SectionFinder(Screen.Settings){
+        Spacer(Modifier.height(6.dp))
         Modules.Controls(ctx)
         key(restoreTick) {
             if(Modules.enabled(ctx,Screen.Smart)){
@@ -608,6 +616,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
         PermRow("Все разрешения приложения") { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
         }
         Fold("Диагностика"){ Diagnostics(ctx) }
+        }
         Spacer(Modifier.height(40.dp))
     }
 
@@ -618,8 +627,8 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
             title = { Text("Резервная копия") },
             text = {
                 Text(
-                    "В копию попадут записи, история и настройки: ассистент, характер, озвучка, карточка. " +
-                        "API-ключи можно не включать. Файл с ключами храни как пароль."
+                    "В JSON войдут дела, история изменений, настройки и база знаний с текстом документов. Архив разговоров останется на телефоне. " +
+                        "Файл не зашифрован. Храни его в надёжном месте."
                 )
             },
             confirmButton = {
@@ -641,7 +650,7 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
                 Text(
                     "Текущие данные (${repo.all().size} записей) будут заменены данными из файла " +
                         "($preview).$importNotice" +
-                        (if (hasSettings) " Настройки приложения тоже будут заменены" +
+                        (if (hasSettings) " Настройки и база знаний из файла заменят соответствующие данные" +
                             (if (hasKeys) " вместе с API-ключами." else ", ключи останутся прежними.") else "") +
                         " Открывай только свои копии. Текущие записи сохранятся на устройстве без ключей.",modifier=Modifier.verticalScroll(rememberScrollState())
                 )
@@ -658,11 +667,14 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
                         old.forEach { Reminders.cancel(ctx, it) }
                         Reminders.scheduleAll(ctx, repo.all())
                         onChanged()
-                        val nSet = SettingsBackup.restore(ctx, runCatching { org.json.JSONObject(text).optJSONObject("settings") }.getOrNull())
+                        val nSet = runCatching{
+                            SettingsBackup.restore(ctx,org.json.JSONObject(text).optJSONObject("settings"))
+                        }.getOrElse{Journal.record(ctx,"Настройки из копии",it);-1}
                         if(!Modules.enabled(ctx,Screen.Smart))ctx.stopService(Intent(ctx,WakeService::class.java))
                         Brief.schedule(ctx)
                         restoreTick++
-                        toast("Восстановлено записей: ${r.getOrNull()}" + if (nSet > 0) ", настроек: $nSet" else "")
+                        if(nSet<0)toast("Дела восстановлены. Базу знаний и настройки восстановить полностью не удалось.")
+                        else toast("Восстановлено записей: ${r.getOrNull()}" + if (nSet > 0) ", настроек: $nSet" else "")
                     } else {
                         toast("Не удалось восстановить")
                     }
@@ -675,8 +687,11 @@ fun SettingsScreen(ctx: Context, repo: ItemRepository, pad: PaddingValues, onCha
 
 @Composable
 fun PermRow(label: String, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick)) {
-        Text(label, fontSize = 17.sp, modifier = Modifier.padding(vertical = 16.dp))
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(label, fontSize=15.sp,modifier=Modifier.weight(1f).padding(vertical=10.dp))
+            Text("›",fontSize=20.sp,color=Look.ink,modifier=Modifier.padding(horizontal=6.dp))
+        }
         HorizontalDivider(color = Line, thickness = 0.5.dp)
     }
 }
@@ -686,7 +701,7 @@ fun PermRow(label: String, onClick: () -> Unit) {
 @Composable
 fun Placeholder(pad: PaddingValues, title: String, text: String) {
     Column(Modifier.padding(pad).padding(horizontal = 20.dp)) {
-        Text(title, fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+        Text(title, fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
         Spacer(Modifier.height(16.dp))
         Segments(5, 0)
         Spacer(Modifier.height(16.dp))
@@ -840,7 +855,7 @@ fun InboxScreen(
 
     Column(Modifier.padding(pad)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("Входящие", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            Text("Входящие", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
             Spacer(Modifier.height(8.dp))
             Text("Задачи без срока", color = Dim, fontSize = 13.sp)
             Spacer(Modifier.height(14.dp))
@@ -917,7 +932,7 @@ fun ArchiveScreen(
 
     Column(Modifier.padding(pad)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("Архив", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            Text("Архив", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
             Spacer(Modifier.height(14.dp))
             if (completed > 0) {
                 Button(
@@ -1039,7 +1054,7 @@ fun SearchScreen(all: List<Item>, pad: PaddingValues, onEdit: (Item) -> Unit) {
     LazyColumn(Modifier.padding(pad)) {
         item {
             Column(Modifier.padding(horizontal = 20.dp)) {
-                Text("Поиск", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+                Text("Поиск", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     q.text, { q = q.copy(text = it) },
@@ -1142,7 +1157,7 @@ fun HistoryScreen(repo: ItemRepository, items: List<Item>, pad: PaddingValues, o
 
     Column(Modifier.padding(pad)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("История", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            Text("История", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
             Spacer(Modifier.height(14.dp))
             Button(
                 onClick = onUndo,

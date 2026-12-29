@@ -114,7 +114,7 @@ fun AnalyticsScreen(all: List<Item>, pad: PaddingValues) {
     LazyColumn(Modifier.padding(pad)) {
         item {
             Column(Modifier.padding(horizontal = 20.dp)) {
-                Text("Аналитика", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+                Text("Аналитика", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(7, 30, 90).forEach { n -> Chip("$n дн", period == n, 12.sp) { period = n } }

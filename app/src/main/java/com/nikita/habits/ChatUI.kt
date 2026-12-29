@@ -29,6 +29,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.delay
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -74,21 +82,30 @@ import kotlin.math.roundToInt
 
 // ---------- ассистент на главном экране ----------
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ChatBubble(m: ChatLine, onUndo: () -> Unit) {
-    if (m.role == ChatRole.User) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.End) {
-            Box(Modifier.widthIn(max = 280.dp).border(1.dp, Look.ink).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(m.text, fontSize = 15.sp)
+internal fun ChatBubble(m:ChatLine, onSave:()->Unit={}, onUndo:()->Unit) {
+    val mine=m.role==ChatRole.User
+    val clip=LocalClipboardManager.current
+    var menu by remember(m){mutableStateOf(false)}
+    Row(Modifier.fillMaxWidth().padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=if(mine)Arrangement.End else Arrangement.Start){
+        Box(Modifier.weight(1f,fill=!mine)){
+            Column(Modifier.then(if(mine)Modifier.background(Look.panel,Look.shape) else Modifier)
+                .combinedClickable(onClickLabel="Действия с сообщением",onLongClick={menu=true},onClick={menu=true})
+                .padding(horizontal=if(mine)14.dp else 2.dp,vertical=if(mine)10.dp else 5.dp)){
+                Text(m.text,fontSize=16.sp,lineHeight=22.sp)
+                m.actions.forEach{ Text("· "+it,fontSize=13.sp,color=Dim) }
+                if(m.sources.isNotEmpty())Row(Modifier.horizontalScroll(rememberScrollState())){
+                    m.sources.distinct().forEachIndexed{i,id->
+                        TextButton({Knowledge.open(id)}){Text(if(m.sources.size==1)"Открыть запись" else "Источник "+(i+1))}
+                    }
+                }
+                if(m.undoCount>0) TextButton(onClick=onUndo){Text("Отменить действие")}
             }
-        }
-    } else {
-        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-            Text(m.text, fontSize = 15.sp)
-            m.actions.forEach { Text("· $it", fontFamily = Mono, fontSize = 12.sp, color = Dim) }
-            if (m.undoCount > 0) {
-                Spacer(Modifier.height(6.dp))
-                SmallButton("отменить") { onUndo() }
+            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                DropdownMenuItem(text={Text("Копировать")},onClick={menu=false;clip.setText(AnnotatedString(m.text))})
+                DropdownMenuItem(text={Text("В базу знаний")},onClick={menu=false;onSave()})
             }
         }
     }
@@ -108,12 +125,14 @@ internal fun ConfirmCard(p: PendingAction, onYes: () -> Unit, onNo: () -> Unit) 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
-    var input by remember { mutableStateOf("") }
+    val input=a.draftInput
+    val focus=LocalFocusManager.current
     var starting by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
@@ -126,7 +145,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         in 18..22 -> "Добрый вечер"
         else -> "Доброй ночи"
     }
-    LaunchedEffect(a.expanded,a.messages.lastOrNull(), a.busy, a.pending,a.review) { scroll.animateScrollTo(scroll.maxValue) }
+
     // live не должен слушать, когда приложение свёрнуто или экран закрыт
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) {
@@ -145,16 +164,19 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
     fun toast(s: String) { Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show() }
 
     fun submit() {
-        if (input.isNotBlank() && !a.busy) {
+        if (input.isNotBlank() && !a.busy && !starting && !recording && !transcribing) {
+            a.stopLive()
+            a.interruptSpeech()
             a.send(input.trim())
-            input = ""
+            a.draftInput = ""
         }
     }
 
     fun startRecording() {
-        if(starting || a.liveOn)return
+        if(starting || a.liveOn || a.busy || recording || transcribing)return
         starting=true
-        Speaker.stop()
+        a.expanded=true
+        a.interruptSpeech()
         Speaker.warm(ctx)
         scope.launch{
             try {
@@ -215,102 +237,125 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
     LaunchedEffect(VoiceRequest.pending) {
         if (VoiceRequest.pending) { VoiceRequest.pending = false; if (!a.liveOn) toggleLive() }
     }
-    val status = when {
+    val speaking=Speaker.voicing
+    val open=a.expanded || a.liveOn
+    val status=when {
         starting -> "Подключаю микрофон…"
-        recording -> "● "+InputProfile.route+" · нажми ещё раз для отправки"
-        transcribing || a.liveWorking -> "распознаю…"
-        a.liveOn && a.liveHearing -> "● слышу"
-        a.liveOn && a.busy -> "думаю…"
-        a.liveOn -> "● Live · "+InputProfile.route+" · слушаю"
+        recording -> "Идёт запись · нажми ■ для отправки"
+        transcribing || a.liveWorking -> "Распознаю…"
+        a.liveOn && a.liveHearing -> "Слышу тебя"
+        speaking -> "Говорю"
+        a.busy -> "Думаю…"
+        a.liveOn -> "Слушаю · "+InputProfile.route
         else -> null
     }
-
-    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Spacer(Modifier.height(8.dp))
-        var mode by remember { mutableStateOf(Modes.selected(ctx)) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Text(
-                greeting + if (name.isNotBlank()) ", $name" else "",
-                fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp,
-                modifier = Modifier.weight(1f)
-            )
-            SmallButton(mode.short) {
-                val next = Modes.next(mode)
-                mode = next
-                Modes.set(ctx, next)
-                toast("Режим: " + next.label.lowercase())
+    fun close(){
+        focus.clearFocus()
+        a.stopLive()
+        if(recording){recorder.stop()?.delete();recording=false}
+        a.expanded=false
+        a.full=false
+    }
+    BackHandler(enabled=open && !Knowledge.show){close()}
+    LaunchedEffect(Knowledge.show){if(Knowledge.show){focus.clearFocus();a.stopLive()}}
+    Column(modifier.fillMaxWidth().padding(horizontal=if(open)14.dp else 18.dp)){
+        if(!open){
+            var mode by remember(Controls.revision){ mutableStateOf(Modes.selected(ctx)) }
+            Row(Modifier.fillMaxWidth().padding(top=6.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(greeting+if(name.isNotBlank())", "+name else "",Modifier.weight(1f),fontSize=25.sp,
+                    fontWeight=FontWeight.Medium,letterSpacing=(-.8).sp)
+                SmallButton(mode.short){
+                    val next=Modes.next(mode)
+                    mode=next
+                    Modes.set(ctx,next)
+                    toast("Режим · "+next.label.lowercase())
+                }
             }
+        }else{
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                IconButton({close()},enabled=!starting){Icon(Icons.Default.Close,"Свернуть чат",tint=Look.ink)}
+                Text("Jarvis",Modifier.weight(1f),fontSize=21.sp,fontWeight=FontWeight.Medium,maxLines=1)
+                TextButton({a.full=!a.full}){Text(if(a.full)"Компактно" else "На весь экран",fontSize=13.sp)}
+            }
+            HorizontalDivider(color=Line,thickness=.5.dp)
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical=8.dp)){
+                if(a.messages.isEmpty() && !a.busy){
+                    Text(if(remaining>0)"Дел на сегодня · "+remaining else "С чего начнём?",fontSize=20.sp,modifier=Modifier.padding(vertical=8.dp))
+                    listOf("Настрой себя","Распланируй завтра","Что ты обо мне знаешь?").forEach{q->
+                        TextButton({a.send(q)}){Text(q)}
+                    }
+                }
+                a.messages.forEachIndexed{i,msg->ChatBubble(msg,{a.saveMessage(msg)}){a.undoLine(i)}}
+                if(Engine.draft!=null || Engine.requests.isNotEmpty() || Alerts.reply!=null)
+                    OutlinedButton({a.stopLive();Engine.navigate=true}){Text("Проверить в сценариях →")}
+                a.review?.let{label->
+                    Text(label,color=Look.ink)
+                    Row{
+                        Button({a.confirmReview(true)},enabled=!a.busy){Text("Применить")}
+                        TextButton({a.confirmReview(false)},enabled=!a.busy){Text("Отмена")}
+                    }
+                }
+                a.pending?.let{p->ConfirmCard(p,{a.resolve(true)},{a.resolve(false)})}
+                when{
+                    a.tuning.proposal!=null->Row{
+                        Button({a.tune(true)},enabled=!a.busy){Text("Применить")}
+                        TextButton({a.tune(false)},enabled=!a.busy){Text("Отмена")}
+                    }
+                    a.tuning.active->{
+                        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            a.tuning.choices.forEach{q->OutlinedButton({a.send(q)},enabled=!a.busy,shape=Look.shape,contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp)){Text(q)}}
+                        }
+                        Row{
+                            if(a.tuning.stage>=0)TextButton({a.send("Пропустить")},enabled=!a.busy){Text("Пропустить")}
+                            TextButton({a.cancelGuide()},enabled=!a.busy){Text("Отмена")}
+                        }
+                    }
+                    a.lastKind=="settings" && Controls.saved(ctx)->TextButton({a.undoControl()},enabled=!a.busy){Text("Вернуть прежние настройки")}
+                }
+            }
+            LaunchedEffect(scroll.maxValue,scroll.viewportSize,a.messages.lastOrNull(),a.pending,a.review){
+                if(scroll.maxValue!=Int.MAX_VALUE)scroll.scrollTo(scroll.maxValue)
+            }
+            Row(Modifier.fillMaxWidth().heightIn(min=38.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(status?:if(a.messages.size in 1..4)"Нажми на реплику для меню" else "",Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp,color=Dim)
+                if(speaking)TextButton({a.interruptSpeech()}){Text("Прервать")}
+                TextButton({toggleLive()},enabled=a.liveOn || (!starting && !recording && !transcribing && !a.busy)){
+                    Text(if(a.liveOn)"Стоп Live" else "Live")
+                }
+            }
+            if(recording || a.liveHearing)GigaVoiceWave(true)
         }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Keep this row mounted across expand/collapse so the IME keeps its focus.
+        Row(Modifier.fillMaxWidth().padding(bottom=if(open)8.dp else 0.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(
-                input, { input = it },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Look.panel,
-                    unfocusedContainerColor = Look.panel,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedBorderColor = Dim
-                ),
-                placeholder = { Text("Спроси или поручи Jarvis",maxLines=1,overflow=TextOverflow.Ellipsis) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { submit() }),
-                modifier = Modifier.weight(1f)
+                input,{a.draftInput=it},shape=Look.shape,
+                colors=OutlinedTextFieldDefaults.colors(focusedContainerColor=Look.panel,unfocusedContainerColor=Look.panel,
+                    unfocusedBorderColor=Color.Transparent,focusedBorderColor=Dim),
+                placeholder={Text(if(open)"Сообщение" else "Спроси или поручи Jarvis",maxLines=1,overflow=TextOverflow.Ellipsis)},
+                maxLines=if(open)3 else 1,
+                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),
+                keyboardActions=KeyboardActions(onSend={submit()}),
+                modifier=Modifier.weight(1f).onFocusChanged{if(it.isFocused)a.expanded=true}
             )
             Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier.size(52.dp).background(Look.ink,Look.shape).clickable {
-                    when {
-                        a.liveOn -> a.stopLive()
-                        recording || input.isBlank() -> onMic()
-                        else -> submit()
-                    }
-                },
-                contentAlignment = Alignment.Center
-            ) {
-                val icon = when {
-                    a.liveOn || recording -> R.drawable.ic_stop
-                    input.isBlank() -> R.drawable.ic_mic
-                    else -> R.drawable.ic_send
+            val send=input.isNotBlank() && !recording
+            val stop=recording || (a.liveOn && !send)
+            val canAct=stop || (!starting && !transcribing && !a.busy)
+            Box(Modifier.size(52.dp).background(if(canAct)Look.ink else Dim,Look.shape).clickable(enabled=canAct){
+                when{
+                    send->submit()
+                    a.liveOn->a.stopLive()
+                    else->onMic()
                 }
-                Icon(
-                    painterResource(icon),
-                    contentDescription = if (a.liveOn || recording) "Остановить" else if (input.isBlank()) "Микрофон" else "Отправить",
-                    tint = Look.bg, modifier = Modifier.size(Look.value.icon.dp)
-                )
+            },contentAlignment=Alignment.Center){
+                Icon(painterResource(when{stop->R.drawable.ic_stop;send->R.drawable.ic_send;else->R.drawable.ic_mic}),
+                    when{recording->"Отправить запись";stop->"Остановить Live";send->"Отправить";else->"Микрофон"},
+                    tint=Look.bg,modifier=Modifier.size(Look.value.icon.dp))
             }
         }
-        if (!a.expanded || (a.messages.isEmpty() && !a.busy && a.pending == null)) {
-            Spacer(Modifier.height(2.dp))
-        } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-            a.messages.forEachIndexed { i, msg -> ChatBubble(msg) { a.undoLine(i) } }
-            if (a.busy && !a.liveOn) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
-            if(Engine.draft!=null || Engine.requests.isNotEmpty() || Alerts.reply!=null)
-                OutlinedButton({a.stopLive();Engine.navigate=true}){Text("Проверить в сценариях →")}
-            a.review?.let { label ->
-                Text(label,color=Look.ink)
-                Row{
-                    TextButton({a.confirmReview(true)},enabled=!a.busy){Text("Применить")}
-                    TextButton({a.confirmReview(false)},enabled=!a.busy){Text("Отмена")}
-                }
-            }
-            a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
-        }
-
-        if (status != null) {
-            Text(status, fontFamily = Mono, fontSize = 12.sp, color = Dim, modifier = Modifier.padding(vertical = 4.dp))
-            GigaVoiceWave(recording || a.liveHearing)
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if(a.messages.isEmpty())Text("Осталось · $remaining", fontFamily = Mono, fontSize = 12.sp, color = Dim)
-            else Text(if(a.expanded)"Свернуть чат" else "Чат · "+a.messages.size,Modifier.clickable{a.expanded=!a.expanded}.padding(vertical=11.dp),color=Look.ink,fontSize=13.sp)
-            Text(if (a.liveOn) "Остановить диалог" else "Голосовой диалог",Modifier.clickable{toggleLive()}.padding(vertical=10.dp),fontSize=13.sp,color=Look.ink)
-
+        if(!open)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            TextButton({a.expanded=true}){Text("Открыть чат",fontSize=13.sp)}
+            TextButton({toggleLive()}){Text("Голосовой диалог",fontSize=13.sp)}
         }
     }
 }
-

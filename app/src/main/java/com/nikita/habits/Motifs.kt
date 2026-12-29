@@ -19,15 +19,78 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 
+internal object SectionSearch {
+    var route by mutableStateOf<Pair<Screen,String>?>(null)
+    val terms=linkedMapOf(
+        "Модули" to "меню разделы включить скрыть фокус архив входящие аналитика",
+        "Модель и характер" to "имя api ключ ии нейросеть groq openai провайдер сервер gemini deepseek персона",
+        "Режимы и тишина" to "тихие часы ночь сон тишина беспокоить фоновый",
+        "Голос и озвучка" to "tts голос скорость громкость чтение наушники движок речь звук тон",
+        "Уведомления и сводки" to "карточка план утро вечер напоминания сводка",
+        "Обновления" to "версия apk github установка сертификат подпись",
+        "Резервная копия" to "сохранить бэкап импорт экспорт восстановление восстановить json backup",
+        "Системные разрешения" to "доступ батарея фон статистика точные напоминания",
+        "Диагностика" to "ошибки сбой журнал отчет",
+        "База знаний" to "заметки документы pdf память ссылки файл знания поиск",
+        "Микрофон и Live" to "голос речь лайв пауза задержка диктовка гарнитура вход распознавание",
+        "Планирование" to "рабочие часы распорядок день перерыв задача расписание",
+        "Поведение Jarvis" to "юмор спор строгость инициатива краткость характер обращение",
+        "Диалог и история" to "чат память очистить переписка",
+        "Контекст и инициатива" to "место геолокация приложения экранное время подсказки частота",
+        "Наблюдения" to "привычки статистика анализ тенденции",
+        "Профиль и предпочтения" to "память цели проекты люди обо мне",
+        "Команды телефона" to "камера музыка управление голос",
+        "Сводка уведомлений" to "сообщения доступ",
+        "Голосовая активация" to "wake воск vosk слушать фоновый джарвис голос"
+    )
+    private val shared=setOf("Модули","Уведомления и сводки","Обновления","Резервная копия","Системные разрешения","Диагностика")
+    private val model=setOf("Модель и характер","Режимы и тишина","Голос и озвучка")
+    fun screen(key:String)=if(key in shared || key in model)Screen.Settings else Screen.Smart
+    fun visible(key:String,jarvis:Boolean)=jarvis || key in shared
+    val local=compositionLocalOf{""}
+    fun match(name:String,q:String):Boolean{
+        val key=name.substringBefore(" · ")
+        val words=(key+" "+terms[key].orEmpty()).lowercase().replace('ё','е')
+        return q.lowercase().replace('ё','е').trim().split(' ').all{it in words}
+    }
+}
+@Composable internal fun SectionFinder(screen:Screen,sections:@Composable (String)->Unit){
+    var query by rememberSaveable(screen){mutableStateOf(SectionSearch.route?.takeIf{it.first==screen}?.second.orEmpty())}
+    val focus=androidx.compose.ui.platform.LocalFocusManager.current
+    val jarvis=Modules.enabled(androidx.compose.ui.platform.LocalContext.current,Screen.Smart)
+    LaunchedEffect(screen){if(SectionSearch.route?.first==screen)SectionSearch.route=null}
+    OutlinedTextField(query,{query=it.take(60)},singleLine=true,shape=Look.shape,
+        placeholder={Text("Найти настройку",fontSize=15.sp)},modifier=Modifier.fillMaxWidth(),
+        trailingIcon=if(query.isEmpty())null else {{TextButton({query="";focus.clearFocus()}){Text("Сброс")}}})
+    if(query.isNotBlank()){
+        val matches=SectionSearch.terms.keys.filter{n->
+            SectionSearch.visible(n,jarvis) && SectionSearch.match(n,query)
+        }
+        val other=if(screen==Screen.Smart)Screen.Settings else Screen.Smart
+        val jumps=matches.filter{SectionSearch.screen(it)==other}
+        if(jumps.isNotEmpty())PermRow(other.label+" → "+jumps.joinToString(", ")){
+            focus.clearFocus()
+            SectionSearch.route=other to query
+        }
+        if(matches.isEmpty())
+            Text("Такой настройки не нашёл. Попробуй одно слово.",Modifier.padding(vertical=12.dp),fontSize=14.sp,color=Dim)
+    }
+    CompositionLocalProvider(SectionSearch.local provides query.trim()){sections(query.trim())}
+}
+
 @Composable fun Fold(label:String,content:@Composable ()->Unit){
-    var open by rememberSaveable{mutableStateOf(false)}
+    val q=SectionSearch.local.current
+    if(q.isNotEmpty() && !SectionSearch.match(label,q))return
+    var open by rememberSaveable(q){mutableStateOf(q.isNotEmpty() && SectionSearch.terms.keys.count{SectionSearch.match(it,q)}==1)}
     Column(Modifier.fillMaxWidth()){
         Row(Modifier.fillMaxWidth().semantics{stateDescription=if(open)"Развёрнуто" else "Свёрнуто"}
-            .clickable{open=!open}.padding(horizontal=10.dp,vertical=15.dp),verticalAlignment=Alignment.CenterVertically){
-            Text(label,Modifier.weight(1f),fontSize=16.sp)
+            .clickable{open=!open}.padding(horizontal=8.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(label,Modifier.weight(1f),fontSize=16.sp,color=if(open)Look.ink else androidx.compose.ui.graphics.Color.White)
             Text(if(open)"−" else "+",color=Look.ink,fontSize=18.sp)
         }
-        if(open)Column(Modifier.fillMaxWidth().padding(horizontal=6.dp).padding(bottom=14.dp)){content()}
+        if(open)CompositionLocalProvider(SectionSearch.local provides ""){
+            Column(Modifier.fillMaxWidth().padding(horizontal=6.dp).padding(bottom=14.dp)){content()}
+        }
         HorizontalDivider(color=Line,thickness=.5.dp)
     }
 }

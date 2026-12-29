@@ -54,6 +54,7 @@ internal fun observe(history:List<HistoryEntry>,all:List<Item>,today:LocalDate,z
         byId[it.itemId]?.doneDates?.contains(it.detail.substringBefore(':'))==true}.distinctBy{it.itemId to it.detail}
     val periods=marks.groupBy{it.stamp().hour/4}
     val peak=periods.maxByOrNull{it.value.size}
+    Awareness.trend(all,today)?.let{notes.add(Observation("trend",it))}
     if(peak!=null && peak.value.size>=4 && peak.value.size*2>marks.size && peak.value.map{it.stamp().toLocalDate()}.distinct().size>=3){
         notes.add(Observation("peak","За 14 дней ${peak.value.size} из ${marks.size} отметок сделаны с ${peak.key*4}:00 до ${peak.key*4+4}:00."))
     }
@@ -89,7 +90,7 @@ internal object Insights {
         val yes=p.getInt("yes",0)
         val no=p.getInt("no",0)
         if(yes+no>=3)notes.add(Observation("votes","С начала наблюдений принято планов — $yes, отклонено — $no."))
-        return listOf("shift","peak","rise","votes").mapNotNull{key->
+        return listOf("shift","peak","rise","votes","trend").mapNotNull{key->
             val value=p.getString(key,null)?:notes.find{it.key==key}?.note
             value?.takeIf{it.isNotBlank()}?.let{Observation(key,it)}
         }
@@ -117,6 +118,7 @@ internal fun suggestNow(all:List<Item>,now:LocalDateTime,level:Int,notes:List<Ob
     val late=notes.firstOrNull{it.key=="shift"}
     if(late!=null)return Suggestion(late.note,"Подобрать время","Предложи план на сегодня")
     if(level<2)return null
+    notes.firstOrNull{it.key=="trend"}?.let{return Suggestion(it.note,"Показать неделю","Итоги недели")}
     val tomorrow=dayEntries(all,date.plusDays(1),date)
     if(occupied(tomorrow).sumOf{it.to-it.from}>=480 && minute>=16*60)
         return Suggestion("Завтра занято не менее восьми часов. Проверь, где останется время на перерыв.","Посмотреть","План на завтра")
@@ -128,15 +130,19 @@ internal fun suggestNow(all:List<Item>,now:LocalDateTime,level:Int,notes:List<Ob
 
 @Composable
 internal fun InitiativeCard(c:Context,all:List<Item>,now:LocalDateTime,send:(String)->Unit){
+    Controls.revision;FocusLog.revision
     val level=c.trait(Trait.Initiative)
     if(level==0 || Modes.effective(c)==Mode.QUIET)return
     val today=now.toLocalDate().toString()
     val disk=c.getSharedPreferences("initiative",0)
     var dismissed by remember(today){mutableStateOf(disk.getString("hidden","")==today)}
-    if(dismissed)return
+    if(dismissed || FocusLog.current(c)!=null || Microphone.manual || c.locked())return
+    val canShow=remember(today,now.hour,level,Controls.revision){Awareness.allowed(c)}
+    if(!canShow)return
     val s=remember(all,level,now.toLocalDate(),now.hour,now.minute/5,Insights.revision){
         suggestNow(all,now,level,Insights.list(c,ItemRepository.get(c)))
     }?:return
+    LaunchedEffect(s){Awareness.mark(c,s)}
     fun hide(){dismissed=true;disk.edit().putString("hidden",today).apply()}
     Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=5.dp).tile().padding(13.dp)){
         Text(s.text,fontSize=15.sp)

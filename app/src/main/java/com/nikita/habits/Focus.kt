@@ -84,11 +84,14 @@ object FocusLog {
     var revision by mutableIntStateOf(0)
     fun start(c:Context,x:Item?,owner:String="",until:Long=0L){
         if(current(c)!=null)return
+        val length=if(owner.isEmpty())prefs(c).getString("focusMin","0")?.toIntOrNull()?.coerceIn(0,240)?:0 else 0
+        val deadline=if(length>0)System.currentTimeMillis()+length*60000L else until
         val session=JSONObject().put("title",x?.title?:"Свободный фокус")
             .put("category",x?.category?.takeIf{it.isNotBlank()}?:"Без категории")
-            .put("start",System.currentTimeMillis()).put("owner",owner).put("until",until)
+            .put("start",System.currentTimeMillis()).put("owner",owner).put("until",deadline)
         c.getSharedPreferences("runtime",0).edit().putString("focus",session.toString()).apply()
         revision++
+        if(deadline>0)Engine.schedule(c)
         Engine.signal(c,Trigger.FOCUS)
     }
     fun entries(c:Context)=runCatching{JSONArray(prefs(c).getString("sessions","[]")!!)}.getOrDefault(JSONArray())
@@ -138,16 +141,24 @@ object FocusLog {
     var discard by remember{mutableStateOf(false)}
     val guard=Modules.enabled(c,Screen.Block) && c.getSharedPreferences("runtime",0).getBoolean("guard",false)
     Column(Modifier.padding(pad).padding(horizontal=20.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)){
-        Text("Фокус",fontSize=32.sp)
+        Text("Фокус",fontSize=28.sp)
         val active=run
         if(active==null){
-            Text("Сколько времени заняло дело? Запусти таймер, а когда закончишь, сохрани результат для сравнения с планом.")
+            var duration by remember(Controls.revision){mutableIntStateOf(prefs(c).getString("focusMin","0")?.toIntOrNull()?.coerceIn(0,240)?:0)}
+            Text("Выбери одно дело. Таймер запишет фактическое время в аналитику.",color=Dim)
+            Fold(if(duration==0)"Таймер без ограничения" else "Завершить через "+duration+" мин"){
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    for(n in listOf(0,25,45,60))FilterChip(duration==n,{duration=n;prefs(c).edit().putString("focusMin",n.toString()).apply()},
+                        {Text(if(n==0)"Без лимита" else n.toString()+" мин")})
+                }
+                ArtSlider(duration.toFloat(),{duration=it.roundToInt();prefs(c).edit().putString("focusMin",duration.toString()).apply()},0f..240f)
+            }
             Column(Modifier.fillMaxWidth().tile().clickable{picker=true}.padding(16.dp)){
                 Text("Чем займёшься?",color=Dim,fontSize=13.sp)
                 Text((x?.title?:"Без привязки к делу")+"  ▾",fontSize=21.sp)
                 x?.category?.takeIf{it.isNotBlank()}?.let{Text(it,color=Dim)}
             }
-            Button({FocusLog.start(c,x);run=FocusLog.current(c);tick=System.currentTimeMillis();message=""},Modifier.fillMaxWidth()){Text("Начать отсчёт")}
+            Button({FocusLog.start(c,x);run=FocusLog.current(c);tick=System.currentTimeMillis();message=""},Modifier.fillMaxWidth()){Text(if(duration==0)"Начать фокус" else "Начать на "+duration+" мин")}
             if(message.isNotEmpty())Text(message,color=Look.ink)
             if(picker)AlertDialog(onDismissRequest={picker=false},title={Text("Выбери дело")},text={
                 Column(Modifier.verticalScroll(rememberScrollState())){
@@ -163,7 +174,7 @@ object FocusLog {
                 Text(active.optString("title"),fontSize=22.sp)
                 Text(String.format("%02d:%02d:%02d",sec/3600,sec/60%60,sec%60),fontFamily=Mono,fontSize=34.sp)
             }
-            Text("Можно свернуть приложение. Таймер продолжит считать, пока ты его не остановишь.",color=Dim)
+            Text(if(active.optLong("until")>0)"Можно свернуть приложение. Таймер сохранится автоматически." else "Можно свернуть приложение и остановить таймер позже.",color=Dim)
             Button({FocusLog.stop(c,true);run=null;message="Записано: "+(if(sec<60)"меньше минуты" else hm(sec/60))+". Отметить дело выполненным можно на главной."},Modifier.fillMaxWidth()){Text("Остановить и сохранить")}
             TextButton({discard=true}){Text("Не сохранять сеанс")}
             if(discard)AlertDialog(onDismissRequest={discard=false},title={Text("Удалить текущий замер?")},confirmButton={TextButton({FocusLog.stop(c,false);run=null;discard=false}){Text("Удалить")}},dismissButton={TextButton({discard=false}){Text("Продолжить")}})

@@ -22,18 +22,19 @@ import java.time.LocalTime
 import kotlin.math.roundToInt
 
 private val names=listOf("Утро","Работа","Вечер")
-private val blocks=linkedMapOf(
+internal val blocks=linkedMapOf(
     "current" to "Главная карточка","summary" to "Сводка дня","list" to "Список дел",
     "stats" to "Экран и серия","tip" to "Совет Jarvis","progress" to "Выполнено",
     "free" to "Свободное время","inbox" to "Входящие"
 )
-private val defaults=listOf("current,summary,list,stats","current,free,list","summary,current,progress,list,tip")
+internal val defaults=listOf("current,summary,list,stats","current,free,list","summary,current,progress,list,tip")
 internal fun activeLayout(hour:Int)=when(hour){in 5..10->0;in 11..17->1;else->2}
 internal fun layoutIndex(c:Context,hour:Int)=prefs(c).getString("profile","0")?.toIntOrNull()?.takeIf{it in 0..2}?:activeLayout(hour)
 
 internal object Modules {
     private val extras=listOf(Screen.Inbox,Screen.Focus,Screen.Smart,Screen.Scenarios,Screen.Analytics,Screen.ScreenTime,Screen.Block,Screen.Archive,Screen.History)
     private var revision by mutableIntStateOf(0)
+    fun changed(){revision++}
     fun enabled(c:Context,s:Screen):Boolean{
         revision
         return s !in extras || prefs(c).getString("module."+s.name,"on")!="off"
@@ -97,7 +98,7 @@ internal val LocalBlockSize=compositionLocalOf{1}
         val storage="layout.$index"
         var order by remember(index,imported){mutableStateOf(layoutOrder(c,index))}
         fun save(v:List<String>){order=v;p.edit().putString(storage,v.joinToString(",")).apply()}
-        Text("Удерживай ≡ и тяни. Нажми S, M или L для смены размера.",Modifier.padding(vertical=10.dp),color=Dim,fontSize=13.sp)
+        Text("Перетащи за ≡ или нажми ↑. Буква S, M или L меняет размер блока.",Modifier.padding(vertical=10.dp),color=Dim,fontSize=13.sp)
         if(!Look.value.small)Text("В этой теме «Сводка дня» скрыта. Включи малые блоки в оформлении.",color=Dim)
         var reset by remember{mutableIntStateOf(0)}
         for(id in order+(blocks.keys-order.toSet()))key(index,id,reset,imported){

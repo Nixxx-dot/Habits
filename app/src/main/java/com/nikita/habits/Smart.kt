@@ -188,12 +188,17 @@ internal fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply?
     var share by remember{mutableStateOf(p.getBoolean("shareMemoryV2",false))}
     var summary by remember{mutableStateOf("")}
     Column(Modifier.padding(pad).padding(horizontal=18.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        Text("Jarvis",fontSize=34.sp)
-        Text(remember(all){advice(all)},Modifier.tile().padding(14.dp))
-        
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("Jarvis",Modifier.weight(1f),fontSize=28.sp)
+            TextButton({send("Настрой себя")}){Text("Настрой себя →")}
+        }
+        SectionFinder(Screen.Smart){query->
+        if(SectionSearch.match("База знаний",query)){
+            Feature("База знаний","Заметки, ссылки и документы","Открыть →",null,action={Knowledge.open()})
+        }
         MicrophoneSettings()
         Fold("Планирование"){
-        Text("По умолчанию сначала показывает план. Расставляет задачи без времени на выбранную дату и из «Входящих» по приоритету. По умолчанию 30 минут. Перестройка включает пропущенные задачи. Встречи остаются на месте.",color=Dim)
+        Text("Jarvis предложит время для задач без расписания и дел из «Входящих». На задачу без длительности заложит 30 минут. Встречи останутся на месте.",color=Dim)
         @Composable fun limit(k:String,label:String,default:Int,min:Int,max:Int){
             var x by remember{mutableIntStateOf(p.getInt(k,default))}
             Text("$label  $x")
@@ -207,9 +212,10 @@ internal fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply?
         
         BehaviorControls(c)
         ConversationSettings(c)
+        Awareness.Options(c)
         ObservationControls(c,all)
-        Fold("Память"){
-        Text("«Запомни цель — выучить английский», «запомни проект — ремонт», «что ты помнишь».",color=Dim)
+        Fold("Профиль и предпочтения"){
+        Text("Здесь можно описать себя для модели. Команда «Запомни» добавляет запись в базу знаний.",color=Dim)
         sections.forEach{(k,title)->
             Fold(title){
                 var value by remember(k){mutableStateOf(p.getString(k,"").orEmpty())}
@@ -220,7 +226,7 @@ internal fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply?
                 }
             }
         }
-        SwitchRow("Учитывать в ИИ","Передавать все разделы памяти провайдеру при запросах. Они также входят в резервную копию.",share){share=it;p.edit().putBoolean("shareMemoryV2",it).apply()}
+        SwitchRow("Учитывать в ИИ","Передавать профиль и наблюдения модели. Для базы знаний действует отдельное разрешение.",share){share=it;p.edit().putBoolean("shareMemoryV2",it).apply()}
         }
         
         Fold("Команды телефона"){
@@ -236,6 +242,7 @@ internal fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply?
         }
         Fold("Голосовая активация"){
         WakeControls()
+        }
         }
         Spacer(Modifier.height(80.dp))
     }

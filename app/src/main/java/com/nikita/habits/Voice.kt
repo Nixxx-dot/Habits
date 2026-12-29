@@ -171,7 +171,10 @@ object Speaker {
     private var wanted: String? = null      // выбранный движок, null: системный по умолчанию
     private var fellBack = false
     private val queue = ArrayDeque<Utterance>()
+    private val audible=androidx.compose.runtime.mutableStateOf(false)
+    val voicing get()=audible.value
     @Volatile private var current: Utterance? = null
+        set(value){field=value;audible.value=value!=null}
     private var currentId: String? = null
     private var counter = 0
     private var focus: AudioFocusRequest? = null

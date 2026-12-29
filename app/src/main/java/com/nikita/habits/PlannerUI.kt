@@ -94,13 +94,13 @@ fun ScheduleScreen(
 ) {
     Column(Modifier.padding(pad)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("Расписание", fontSize = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1.5).sp)
+            Text("Расписание", fontSize = 28.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.8).sp)
             Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth().background(Look.panel).padding(3.dp)) {
+            Row(Modifier.fillMaxWidth().background(Look.panel,Look.shape).padding(3.dp)) {
                 ScheduleMode.values().forEach { m ->
                     val selected = mode == m
                     Box(Modifier.weight(1f).height(40.dp)
-                        .background(if (selected) Look.ink else Color.Transparent)
+                        .background(if (selected) Look.ink else Color.Transparent,Look.shape)
                         .clickable { onMode(m) }, contentAlignment = Alignment.Center) {
                         Text(m.label, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                             color = if (selected) Look.bg else Color.LightGray)

@@ -150,9 +150,11 @@ fun ItemDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
-                    title, { title = it }, label = { Text("Название") },
+                    title, { title = it }, label = { Text("Название") },shape=Look.shape,
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
+                if(type==ItemType.EVENT && date==null && days.isEmpty())
+                    Text("Для события выбери дату или дни недели.",Modifier.padding(top=6.dp),color=Look.ink,fontSize=13.sp)
         Fold("Подробности и отметка"){
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -201,7 +203,7 @@ fun ItemDialog(
 
                 if (type != ItemType.GOAL) {
                     Spacer(Modifier.height(16.dp))
-                    Text("время (необязательно)", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Text("Начало",fontSize=14.sp,color=Dim)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             onClick = {
@@ -213,12 +215,12 @@ fun ItemDialog(
                             },
                             shape = Look.shape,
                             border = BorderStroke(1.dp, Look.ink)
-                        ) { Text(time ?: "не задано", fontFamily = Mono) }
-                        if (time != null) TextButton(onClick = { time = null; endTime = null }) { Text("убрать") }
+                        ) { Text(time ?: "Указать", fontFamily = Mono) }
+                        if (time != null) TextButton(onClick = { time = null; endTime = null }) { Text("Сбросить") }
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    Text("время окончания (необязательно)", fontFamily = Mono, fontSize = 11.sp, color = Dim)
+                    Text("Окончание",fontSize=14.sp,color=Dim)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             onClick = {
@@ -232,16 +234,16 @@ fun ItemDialog(
                             enabled = time != null,
                             shape = Look.shape,
                             border = BorderStroke(1.dp, Look.ink)
-                        ) { Text(endTime ?: "не задано", fontFamily = Mono) }
-                        if (endTime != null) TextButton(onClick = { endTime = null }) { Text("убрать") }
+                        ) { Text(endTime ?: "Указать", fontFamily = Mono) }
+                        if (endTime != null) TextButton(onClick = { endTime = null }) { Text("Сбросить") }
                     }
                     if (time == null) {
-                        Text("сначала укажи время начала", fontSize = 12.sp, color = Dim)
+                        Text("Без времени дело появится в списке на день.",fontSize=12.sp,color=Dim)
                     } else if (!endOk) {
                         Text("Начало и окончание совпадают", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     } else if (span != null && t0 != null && e0 != null) {
                         val suffix = if (hhmmToMin(e0) < hhmmToMin(t0)) " · окончание на следующий день" else ""
-                        Text(hm(span.toLong()) + suffix, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("Длительность · "+hm(span.toLong())+suffix,Modifier.fillMaxWidth().tile().padding(10.dp),fontSize=14.sp,color=Look.ink)
                     }
                 }
 
@@ -276,7 +278,7 @@ fun ItemDialog(
                             shape = Look.shape,
                             border = BorderStroke(1.dp, Look.ink)
                         ) { Text(remindAt ?: "не задано", fontFamily = Mono) }
-                        if (remindAt != null) TextButton(onClick = { remindAt = null }) { Text("убрать") }
+                        if (remindAt != null) TextButton(onClick = { remindAt = null }) { Text("Сбросить") }
                     }
                     val st = time
                     val rm = remindMin
@@ -317,7 +319,7 @@ fun ItemDialog(
                             shape = Look.shape,
                             border = BorderStroke(1.dp, Look.ink)
                         ) { Text(date?.let { dateShort(it) } ?: "не задана", fontFamily = Mono) }
-                        if (date != null) TextButton(onClick = { date = null }) { Text("убрать") }
+                        if (date != null) TextButton(onClick = { date = null }) { Text("Сбросить") }
                     }
                 }
 

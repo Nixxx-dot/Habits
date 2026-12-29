@@ -18,6 +18,7 @@ object SettingsBackup {
     private val numbers=setOf("begin","finish","break","zoom","morning_time","evening_time")
     fun validate(settings:JSONObject?){
         if(settings==null)return
+        if(settings.has("knowledge17"))Knowledge.decode(settings.getJSONArray("knowledge17"))
         for(f in FILES){
             if(!settings.has(f))continue
             val obj=settings.getJSONObject(f)
@@ -49,6 +50,7 @@ object SettingsBackup {
             }
             root.put(f, o)
         }
+        root.put("knowledge17",Knowledge.export(ctx))
         return root
     }
 
@@ -57,6 +59,7 @@ object SettingsBackup {
         if (settings == null) return 0
         validate(settings)
         var n = 0
+        settings.optJSONArray("knowledge17")?.let{a->Knowledge.restore(ctx,Knowledge.decode(a));n+=a.length()}
         for (f in FILES) {
             val o = settings.optJSONObject(f) ?: continue
             val pref=ctx.getSharedPreferences(f, Context.MODE_PRIVATE)
@@ -79,6 +82,7 @@ object SettingsBackup {
             }
             e.apply()
         }
+        Controls.forget(ctx)
         Engine.reset(ctx,null)
         Look.init(ctx)
         TodayCard.refresh(ctx)
