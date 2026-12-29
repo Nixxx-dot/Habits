@@ -1,0 +1,71 @@
+name: 4LIFE
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: fourlife-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build unsigned release
+        run: gradle --no-daemon assembleRelease
+      - name: Sign and verify APK
+        env:
+          STORE: ${{ secrets.FOURLIFE_KEYSTORE }}
+          PASS: ${{ secrets.FOURLIFE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$STORE" || -z "$PASS" ]]; then
+            echo "::error::Set FOURLIFE_KEYSTORE and FOURLIFE_PASSWORD first. See README.md."
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/4life.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$key"
+          unset STORE
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          "$tools/apksigner" sign --ks "$key" --ks-pass env:PASS --key-pass env:PASS \
+            --out 4LIFE.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$tools/apksigner" verify --print-certs 4LIFE.apk
+          code=$((10000 + GITHUB_RUN_NUMBER))
+          "$tools/aapt" dump badging 4LIFE.apk > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.nikita.habits' versionCode='$code' versionName='1.0.$GITHUB_RUN_NUMBER'" "$RUNNER_TEMP/badging"
+          sha256sum 4LIFE.apk > 4LIFE.apk.sha256
+      - name: Download signed APK from Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: habits-apk
+          path: 4LIFE.apk
+          if-no-files-found: error
+      - name: Publish stable version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v1.0.$GITHUB_RUN_NUMBER"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and .prerelease == false)][0].tag_name // ""')
+          if [[ "$latest" =~ ^v1\.0\.([0-9]+)$ ]] && (( BASH_REMATCH[1] >= GITHUB_RUN_NUMBER )); then
+            echo "::error::Version already published or newer. Start a new run from the default branch."
+            exit 1
+          fi
+          if [[ ! -s CHANGELOG.md ]]; then echo "4LIFE · сборка $GITHUB_RUN_NUMBER" > CHANGELOG.md; fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" 4LIFE.apk 4LIFE.apk.sha256 --target "$GITHUB_SHA" --latest --title "4LIFE 1.5 · Сценарии · сборка $GITHUB_RUN_NUMBER" --notes-file CHANGELOG.md
