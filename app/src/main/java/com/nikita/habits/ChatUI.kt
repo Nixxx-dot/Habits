@@ -126,7 +126,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         in 18..22 -> "Добрый вечер"
         else -> "Доброй ночи"
     }
-    LaunchedEffect(a.expanded,a.messages.lastOrNull(), a.busy, a.pending) { scroll.animateScrollTo(scroll.maxValue) }
+    LaunchedEffect(a.expanded,a.messages.lastOrNull(), a.busy, a.pending,a.review) { scroll.animateScrollTo(scroll.maxValue) }
     // live не должен слушать, когда приложение свёрнуто или экран закрыт
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) {
@@ -155,6 +155,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         if(starting || a.liveOn)return
         starting=true
         Speaker.stop()
+        Speaker.warm(ctx)
         scope.launch{
             try {
                 recording=recorder.start()
@@ -175,6 +176,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
 
     fun stopAndSend() {
         recording = false
+        val trace=Timing("Диктовка")
         val file = recorder.stop()
         if (file == null) {
             toast("Слишком коротко, попробуй ещё раз")
@@ -182,9 +184,11 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         }
         transcribing = true
         scope.launch {
+            trace.startRecognition()
             val r=try{Whisper.transcribe(ctx,file)}finally{file.delete();transcribing=false}
+            trace.recognized()
             r.onSuccess { text ->
-                if (!usableTranscript(text)) toast("Не расслышал, повтори") else a.send(text, spoken = true)
+                if (!usableTranscript(text)) toast("Не расслышал, повтори") else a.submit(text,trace)
             }.onFailure { e -> toast(e.message ?: "Ошибка распознавания") }
         }
     }
@@ -281,6 +285,15 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
             a.messages.forEachIndexed { i, msg -> ChatBubble(msg) { a.undoLine(i) } }
             if (a.busy && !a.liveOn) Text("думаю…", fontFamily = Mono, fontSize = 12.sp, color = Dim)
+            if(Engine.draft!=null || Engine.requests.isNotEmpty() || Alerts.reply!=null)
+                OutlinedButton({a.stopLive();Engine.navigate=true}){Text("Проверить в сценариях →")}
+            a.review?.let { label ->
+                Text(label,color=Look.ink)
+                Row{
+                    TextButton({a.confirmReview(true)},enabled=!a.busy){Text("Применить")}
+                    TextButton({a.confirmReview(false)},enabled=!a.busy){Text("Отмена")}
+                }
+            }
             a.pending?.let { p -> ConfirmCard(p, onYes = { a.resolve(true) }, onNo = { a.resolve(false) }) }
         }
 

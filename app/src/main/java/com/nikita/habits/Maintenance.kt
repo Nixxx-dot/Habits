@@ -130,7 +130,7 @@ internal object Maintenance {
     fun flag(on:Boolean)=if(on)"да" else "нет"
     val notif=c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
     val exact=Build.VERSION.SDK_INT<31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
-    Text("4LIFE 1.2 · ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n"+
+    Text("4LIFE 1.5 · ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n"+
         "Уведомления: ${flag(notif)}\nТочные напоминания: ${flag(exact)}\n"+
         "Микрофон разрешён: ${flag(c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==0)}\n"+
         "Статистика: ${flag(ScreenTime.hasAccess(c))}\nМодель Vosk: ${flag(File(c.noBackupFilesDir,"ru022").isDirectory)}\n"+

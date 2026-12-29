@@ -177,7 +177,7 @@ internal object Updates {
     val r=Updates.latest
     val newer=r!=null && r.code>BuildConfig.VERSION_CODE
     Fold(if(newer) "Обновления · доступна ${r?.version}" else "Обновления"){
-        Text("4LIFE 1.2 · Voice 2.0\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
+        Text("4LIFE 1.5 · Сценарии\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
         if(BuildConfig.SOURCE_REPO.isBlank()) Text("В этой локальной сборке репозиторий не задан.")
         else {
             var auto by remember{mutableStateOf(p.getBoolean("auto",true))}

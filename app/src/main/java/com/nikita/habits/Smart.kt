@@ -77,20 +77,12 @@ import android.app.KeyguardManager
 import java.time.LocalDateTime
 
 class LocalAlerts:NotificationListenerService(){
+    override fun onNotificationPosted(n:android.service.notification.StatusBarNotification){
+        runCatching{Alerts.posted(this,n)}
+    }
     companion object{
         var service:LocalAlerts? by mutableStateOf(null)
-        fun summary(c:Context):String{
-            if(c.getSystemService(KeyguardManager::class.java).isDeviceLocked)return "Разблокируй телефон."
-            val s=service?:return "Дай доступ к уведомлениям в разделе Jarvis."
-            return runCatching{
-                val list=s.activeNotifications.filter{!it.isOngoing && it.packageName!=c.packageName && it.notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY == 0}
-                    .groupingBy{it.packageName}.eachCount()
-                list.entries.sortedByDescending{it.value}.take(8).joinToString(", "){(pkg,n)->
-                    val label=runCatching{c.packageManager.getApplicationLabel(c.packageManager.getApplicationInfo(pkg,0)).toString()}.getOrDefault(pkg)
-                    "$label — $n"
-                }.ifBlank{"Нет отдельных уведомлений."}
-            }.getOrDefault("Уведомления временно недоступны.")
-        }
+        fun summary(c:Context):String=Alerts.summary(c)
     }
     override fun onListenerConnected(){service=this}
     override fun onListenerDisconnected(){service=null}
@@ -112,8 +104,8 @@ fun advice(all:List<Item>):String{
         else->"Оставь небольшой перерыв между делами."
     }
 }
-data class LocalReply(val text:String,val count:Int=0)
-fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
+internal data class LocalReply(val text:String,val count:Int=0,val ref:Reference?=null,val calendar:Boolean=false)
+internal fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
     val t=JarvisCommands.normalize(text)
     val p=prefs(c)
     val cmd=JarvisCommands.parse(t)
@@ -129,7 +121,8 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         val day=dayEntries(repo.all(),LocalDate.now()).filter{!it.done}
         val current=t.endsWith("сейчас")
         val item=if(current)day.lastOrNull{it.activeAt(now)} else day.firstOrNull{(it.start?:0)>now}
-        return reply(item?.let{it.timeLabel+" "+it.item.title}?:if(current)"Сейчас свободное время." else "Больше нет дел со временем.")
+        return LocalReply(item?.let{it.timeLabel+" "+it.item.title}?:if(current)"Сейчас свободное время." else "Больше нет дел со временем.",
+            ref=item?.let{Reference(it.item.id,it.origin)},calendar=true)
     }
     if(t in listOf("мои уведомления","какие уведомления","уведомления"))return reply(LocalAlerts.summary(c))
     if(t=="моя память" || t=="что ты помнишь")return reply(contextNotes(c).ifEmpty{"Память пуста."})
@@ -137,11 +130,21 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         val checks=dayEntries(repo.all(),LocalDate.now()).filter{!it.continued && it.item.needsCheck}
         return reply(if(checks.isEmpty())"Сегодня не было дел с отметкой." else "За сегодня выполнено ${checks.count{it.done}} из ${checks.size}.")
     }
+    if(t in setOf("когда у меня больше всего времени","самый свободный день","какой день самый свободный","когда больше всего свободного времени")){
+        val now=LocalDateTime.now()
+        val days=c.week(repo.all(),now,now.toLocalDate())
+        val best=(0 until days.length()).map{days.getJSONObject(it)}.maxByOrNull{it.getInt("free_min")}!!
+        val total=best.getInt("free_min")
+        return LocalReply(if(total==0)"На ближайшие семь дней нет свободных окон от 15 минут."
+            else "В ближайшие семь дней больше всего времени ${dateShort(best.getString("date"))}. По твоим часам планирования свободно ${hm(total.toLong())}. Самое длинное окно ${best.getString("longest")}.",calendar=true)
+    }
+    if(t in setOf("когда я свободен","когда я свободна","свободные окна","когда я свободен завтра","когда я свободна завтра","свободные окна завтра"))
+        return LocalReply(freeAnswer(repo.all(),LocalDateTime.now(),t.endsWith("завтра")),calendar=true)
     if(t in setOf("сводка дня","план на сегодня","план на завтра")){
         val tomorrow=t.endsWith("завтра")
         val date=LocalDate.now().plusDays(if(tomorrow)1L else 0L)
         val day=dayEntries(repo.all(),date).filter{!it.done}
-        return reply(day.take(6).joinToString(". "){it.timeLabel+" "+it.item.title}.ifBlank{if(tomorrow)"На завтра дел нет." else "На сегодня дел нет."})
+        return LocalReply(day.take(6).joinToString(". "){it.timeLabel+" "+it.item.title}.ifBlank{if(tomorrow)"На завтра дел нет." else "На сегодня дел нет."},ref=day.singleOrNull()?.let{Reference(it.item.id,it.origin)},calendar=true)
     }
     if(t=="мои предпочтения")return reply(memory(c).ifEmpty{"Память пуста."})
     if(t=="очисти память"){val e=p.edit();sections.keys.forEach{e.remove(it)};e.apply();return reply("Память очищена.")}
@@ -175,18 +178,6 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         if(v!=Look.value){Look.apply(c,v);return reply("Оформление изменено. Для отмены скажи «отмени оформление».")}
     }
     if(t in listOf("моя продуктивность","анализ недели","итоги недели"))return reply(advice(repo.all()))
-    val recover=t.startsWith("перестрой день") || t.startsWith("я проспал") || t=="восстанови день"
-    if(recover || t in listOf("распланируй день","распланируй завтра","распланируй сегодня","распланируй завтрашний день","распланируй мне завтрашний день")){
-        val now=LocalDateTime.now()
-        val today=now.toLocalDate()
-        val date=if("завтра" in t)today.plusDays(1) else today
-        val changes=suggestPlan(repo.all(),date,today,now.hour*60+now.minute,recover,
-            p.getInt("begin",9)*60,p.getInt("finish",21)*60,p.getInt("break",10))
-        if(changes.isEmpty())return reply("Нет подходящих задач или свободных окон. Расписание сохранено.")
-        repo.batch{changes.forEach{repo.update(it,"ai","reschedule")}}
-        changes.forEach{Reminders.schedule(c,it)}
-        return LocalReply("План на $date\n"+changes.joinToString("\n"){"${it.time}  ${it.title}"},changes.size)
-    }
     return null
 }
 @Composable fun SmartPage(pad:PaddingValues,all:List<Item>,send:(String)->Unit){
@@ -200,8 +191,9 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         Text("Jarvis",fontSize=34.sp)
         Text(remember(all){advice(all)},Modifier.tile().padding(14.dp))
         
+        MicrophoneSettings()
         Fold("Планирование"){
-        Text("Расставляет задачи без времени на выбранную дату и из «Входящих» по приоритету. По умолчанию 30 минут. Перестройка включает пропущенные задачи. Встречи остаются на месте.",color=Dim)
+        Text("По умолчанию сначала показывает план. Расставляет задачи без времени на выбранную дату и из «Входящих» по приоритету. По умолчанию 30 минут. Перестройка включает пропущенные задачи. Встречи остаются на месте.",color=Dim)
         @Composable fun limit(k:String,label:String,default:Int,min:Int,max:Int){
             var x by remember{mutableIntStateOf(p.getInt(k,default))}
             Text("$label  $x")
@@ -213,7 +205,9 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         listOf("Распланируй день","Распланируй завтра","Перестрой день").forEach{t->PermRow(t){send(t)}}
         }
         
+        BehaviorControls(c)
         ConversationSettings(c)
+        ObservationControls(c,all)
         Fold("Память"){
         Text("«Запомни цель — выучить английский», «запомни проект — ремонт», «что ты помнишь».",color=Dim)
         sections.forEach{(k,title)->
@@ -235,12 +229,11 @@ fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply? {
         }
         
         Fold("Сводка уведомлений"){
-        Text("После выдачи доступа Android служба сможет видеть уведомления. Сводка использует только названия приложений и количество, без хранения и отправки в ИИ.",color=Dim)
+        Text("В сводке только названия и число активных уведомлений. Выбор приложений, чтение сообщений и ответы доступны в разделе «Сценарии → Действия».",color=Dim)
         PermRow("Доступ к уведомлениям"){c.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}
         Button({summary=LocalAlerts.summary(c)}){Text("Мои уведомления")}
         Text(summary)
         }
-        MicrophoneSettings()
         Fold("Голосовая активация"){
         WakeControls()
         }

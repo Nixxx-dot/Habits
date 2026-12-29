@@ -24,6 +24,7 @@ object SettingsBackup {
             for(k in obj.keys()){
                 val v=obj.get(k)
                 when(k){
+                    Rules.KEY -> {require(v is String); Rules.decode(v)}
                     in decimals -> require(v is Number && v.toFloat().isFinite())
                     in flags -> require(v is Boolean)
                     in numbers -> require(v is Int && v in 0..1440)
@@ -64,7 +65,8 @@ object SettingsBackup {
                 // Never send an existing key to an address from an imported file.
                 if(k=="custom_base" && !o.has("key_custom") && !pref.getString("key_custom","").isNullOrBlank()
                     && o.getString(k)!=pref.getString(k,"")) continue
-                if(k in decimals) e.putFloat(k,o.getDouble(k).toFloat())
+                if(k==Rules.KEY)e.putString(k,Rules.encode(Rules.decode(o.getString(k)).map{it.copy(enabled=false,auto=false)}))
+                else if(k in decimals) e.putFloat(k,o.getDouble(k).toFloat())
                 else when (val v = o.get(k)) {
                     is String -> e.putString(k, v)
                     is Boolean -> e.putBoolean(k, v)
@@ -77,6 +79,7 @@ object SettingsBackup {
             }
             e.apply()
         }
+        Engine.reset(ctx,null)
         Look.init(ctx)
         TodayCard.refresh(ctx)
         return n

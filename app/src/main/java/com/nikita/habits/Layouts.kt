@@ -32,7 +32,7 @@ internal fun activeLayout(hour:Int)=when(hour){in 5..10->0;in 11..17->1;else->2}
 internal fun layoutIndex(c:Context,hour:Int)=prefs(c).getString("profile","0")?.toIntOrNull()?.takeIf{it in 0..2}?:activeLayout(hour)
 
 internal object Modules {
-    private val extras=listOf(Screen.Inbox,Screen.Focus,Screen.Smart,Screen.Analytics,Screen.ScreenTime,Screen.Block,Screen.Archive,Screen.History)
+    private val extras=listOf(Screen.Inbox,Screen.Focus,Screen.Smart,Screen.Scenarios,Screen.Analytics,Screen.ScreenTime,Screen.Block,Screen.Archive,Screen.History)
     private var revision by mutableIntStateOf(0)
     fun enabled(c:Context,s:Screen):Boolean{
         revision
@@ -51,6 +51,7 @@ internal object Modules {
                             c.stopService(Intent(c,WakeService::class.java))
                         }
                         prefs(c).edit().putString("module."+s.name,if(on)"on" else "off").apply()
+                        if(s==Screen.Scenarios)Engine.reset(c,null)
                         revision++
                     },enabled=!blocked)
                 }

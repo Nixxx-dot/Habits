@@ -68,8 +68,8 @@ internal fun level(frame:ShortArray,n:Int):Double {
 }
 
 /** 20 ms frames, 360 ms pre-roll inside the active listening window. */
-internal class SpeechGate(private val sensitive:Boolean, pauseMs:Int) {
-    private val endFrames=pauseMs.coerceIn(600,2200)/20
+internal class SpeechGate(private val sensitive:Boolean, pauseMs:Int,private val adaptive:Boolean=false) {
+    private val endFrames=pauseMs.coerceIn(200,2200)/20
     private val onset=if(sensitive)3 else 4
     private val pre=ArrayDeque<ShortArray>()
     private val pcm=ByteArrayOutputStream()
@@ -77,6 +77,12 @@ internal class SpeechGate(private val sensitive:Boolean, pauseMs:Int) {
     private var loud=0
     private var quiet=0
     private var frames=0
+    private var hesitation=0
+    private var lastLevel=0.0
+    private var stable=0
+    private var spoken=0
+    var lastWait=0
+        private set
     var capturing=false
         private set
     fun reset(){
@@ -86,6 +92,10 @@ internal class SpeechGate(private val sensitive:Boolean, pauseMs:Int) {
         loud=0
         quiet=0
         frames=0
+        hesitation=0
+        spoken=0
+        lastLevel=0.0
+        stable=0
     }
     private fun append(s:ShortArray,n:Int){
         for(i in 0 until n){
@@ -110,15 +120,41 @@ internal class SpeechGate(private val sensitive:Boolean, pauseMs:Int) {
         }
         append(s,n)
         frames++
-        quiet=if(rms>threshold*0.64)0 else quiet+1
-        if(quiet<endFrames && frames<1500)return null
-        val result=if(frames-quiet+onset>=7)pcm.toByteArray() else null
+        // A persistent, nearly flat level is often ventilation. Re-estimate
+        // the floor instead of uploading thirty seconds of steady sound.
+        if(adaptive && rms>=threshold*0.68){
+            stable=if(kotlin.math.abs(lastLevel-rms)<=rms*0.12)stable+1 else 0
+            lastLevel=rms
+            if(stable>=38){
+                noise=rms
+                if(spoken<=stable+2){reset();return null}
+            }
+        }else stable=0
+        if(rms>threshold*0.68 && stable<38){
+            if(quiet>=6)hesitation=maxOf(hesitation,quiet)
+            spoken++
+            quiet=0
+        }else quiet++
+        // A speaker who has already paused inside a sentence gets more room.
+        val extra=when{
+            !adaptive -> 0
+            spoken<15 -> 8
+            hesitation>0 -> minOf(14,hesitation/2+3)
+            else -> 0
+        }
+        if(quiet<minOf(110,endFrames+extra) && frames<1500)return null
+        lastWait=quiet*20
+        val result=if(spoken+onset>=7){
+            val bytes=pcm.toByteArray()
+            // Keep a short tail. Long silence adds upload bytes and no speech.
+            if(adaptive && quiet>6)bytes.copyOf((bytes.size-(quiet-6)*640).coerceAtLeast(0)) else bytes
+        }else null
         reset()
         return result
     }
     companion object{
         fun from(c:Context)=SpeechGate(prefs(c).getString("sensitivity","")=="high",
-            prefs(c).getString("pauseMs","1200")?.toIntOrNull()?:1200)
+            c.pauseMs(), c.option("voiceAdaptive"))
     }
 }
 
@@ -156,3 +192,12 @@ internal class WakeWindow(follow:Boolean=false){
         fun afterReply(online:Boolean,followEnabled:Boolean,manual:Boolean)=online && followEnabled && !manual
     }
 }
+
+internal fun incomplete(text:String):Boolean{
+    val t=text.trimEnd()
+    return t.endsWith(",") || t.endsWith("…") || t.endsWith("...") ||
+        com.nikita.habits.jarvis.JarvisCommands.normalize(t).substringAfterLast(" ") in
+        setOf("в","к","на","из","и","или","но","чтобы","после","когда","если","для","потому","за","через","про","что-то")
+}
+internal fun joinSpeech(first:String?,next:String):String =
+    if(first.isNullOrBlank())next.trim() else first.trimEnd().trimEnd('.')+" "+next.trim()

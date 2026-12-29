@@ -81,23 +81,29 @@ import android.view.accessibility.AccessibilityEvent
 
 object FocusLog {
     fun current(c:Context):JSONObject? = runCatching{ JSONObject(c.getSharedPreferences("runtime",0).getString("focus","")!!) }.getOrNull()
-    fun start(c:Context,x:Item?){
+    var revision by mutableIntStateOf(0)
+    fun start(c:Context,x:Item?,owner:String="",until:Long=0L){
         if(current(c)!=null)return
         val session=JSONObject().put("title",x?.title?:"Свободный фокус")
             .put("category",x?.category?.takeIf{it.isNotBlank()}?:"Без категории")
-            .put("start",System.currentTimeMillis())
+            .put("start",System.currentTimeMillis()).put("owner",owner).put("until",until)
         c.getSharedPreferences("runtime",0).edit().putString("focus",session.toString()).apply()
+        revision++
+        Engine.signal(c,Trigger.FOCUS)
     }
     fun entries(c:Context)=runCatching{JSONArray(prefs(c).getString("sessions","[]")!!)}.getOrDefault(JSONArray())
     fun stop(c:Context,save:Boolean){
         val x=current(c)?:return
         if(save){
             val a=entries(c)
-            a.put(x.put("end",System.currentTimeMillis()))
+            val end=x.optLong("until").takeIf{it>0}?:Long.MAX_VALUE
+            a.put(x.put("end",minOf(end,System.currentTimeMillis())))
             while(a.length()>1000)a.remove(0)
             prefs(c).edit().putString("sessions",a.toString()).apply()
         }
         c.getSharedPreferences("runtime",0).edit().remove("focus").apply()
+        revision++
+        Engine.afterFocus(c,x)
     }
     fun totals(c:Context,days:Int):Map<String,Long>{
         val zone=ZoneId.systemDefault()
@@ -116,7 +122,7 @@ object FocusLog {
 @Composable fun FocusPage(all:List<Item>,pad:PaddingValues){
     val c=LocalContext.current
     var tick by remember{mutableLongStateOf(System.currentTimeMillis())}
-    var run by remember{mutableStateOf(FocusLog.current(c))}
+    var run by remember(FocusLog.revision){mutableStateOf(FocusLog.current(c))}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(run,lifecycle){
         if(run!=null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
@@ -153,6 +159,7 @@ object FocusLog {
             val sec=((tick-active.optLong("start"))/1000).coerceAtLeast(0)
             Column(Modifier.fillMaxWidth().tile().padding(16.dp)){
                 Text("●  Идёт отсчёт",color=Look.ink)
+                if(active.optLong("until")>0)Text("Автозавершение в "+Instant.ofEpochMilli(active.getLong("until")).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm")),color=Dim)
                 Text(active.optString("title"),fontSize=22.sp)
                 Text(String.format("%02d:%02d:%02d",sec/3600,sec/60%60,sec%60),fontFamily=Mono,fontSize=34.sp)
             }

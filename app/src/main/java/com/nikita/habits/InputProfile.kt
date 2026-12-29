@@ -4,6 +4,11 @@ import android.content.Context
 import android.media.*
 import kotlinx.coroutines.ensureActive
 import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 
@@ -53,16 +58,56 @@ internal object InputProfile {
             accurate=it
             p.edit().putString("whisper",if(it)"accurate" else "fast").apply()
         }
-        var pause by remember{mutableFloatStateOf((p.getString("pauseMs","1200")?.toIntOrNull()?:1200).coerceIn(600,2200).toFloat())}
-        Text("Пауза в конце фразы · ${pause.toInt()} мс")
-        ArtSlider(pause,{pause=(it/100f).toInt()*100f},600f..2200f){
-            p.edit().putString("pauseMs",pause.toInt().toString()).apply()
-        }
+        if(accurate)Flag(c,"fastLive","Turbo для разговора","Оставить точную модель для диктовки и ускорить Live и диалог после имени.",false)
+        PaceSettings(c)
         Meter(c)
         Text("Последний вход · "+InputProfile.route.ifBlank{"ещё нет записи"},color=Dim)
         TextButton({Speaker.speak(c,"Я Джарвис. Проверка голоса.")}){Text("Проверить голос")}
         if(!AiSettings(c).ttsEnabled || Modes.effective(c)==Mode.QUIET)Text("Для голосовых ответов включи озвучку и выйди из тихого режима.")
+        Fold("Задержки голоса"){TimingPanel()}
     }
+}
+
+@Composable
+internal fun Flag(c:Context,id:String,title:String,note:String,default:Boolean=true){
+    var value by remember(id){mutableStateOf(c.option(id,default))}
+    SwitchRow(title,note,value){
+        value=it
+        prefs(c).edit().putString(id,if(it)"on" else "off").apply()
+    }
+}
+
+@Composable internal fun PaceSettings(c:Context){
+    var pause by remember{mutableIntStateOf(c.pauseMs())}
+    fun save(ms:Int){
+        pause=ms
+        prefs(c).edit().putString("pauseMs",ms.toString()).apply()
+    }
+    Text("Пауза в конце фразы · $pause мс",color=Look.ink)
+    ArtSlider(pause.toFloat(),{pause=(it/20).roundToInt()*20},200f..2200f){save(pause)}
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+        listOf(260 to "Быстро",440 to "Обычно",820 to "Спокойно").forEach{(n,t)->
+            TextButton({save(n)}){Text(t,fontSize=13.sp)}
+        }
+    }
+    Flag(c,"voiceAdaptive","Учитывать темп","Добавлять до 280 мс на коротких фразах и при паузах внутри предложения.")
+    Flag(c,"voiceJoin","Склеивать реплики Live","Если ты продолжаешь мысль во время распознавания, Jarvis подождёт продолжения.")
+    Flag(c,"voiceStream","Говорить по фразам","Начать озвучку до конца ответа. Отключи, если выбранный сервис не поддерживает поток.")
+}
+
+@Composable internal fun TimingPanel(){
+    val samples=Delays.samples
+    Text("От конца речи до сигнала запуска синтезатора. Звук в наушниках может запаздывать ещё немного. Хранятся только замеры текущего сеанса приложения.",color=Dim,fontSize=13.sp)
+    if(samples.isEmpty())Text("Задай вопрос голосом и вернись сюда.")
+    samples.forEachIndexed{i,s->
+        fun ms(v:Long?)=if(v==null)"—" else "$v мс"
+        Text("${s.mode} · ${s.path} · ${ms(s.total)}",color=Look.ink,modifier=Modifier.padding(top=10.dp))
+        if(i==0){
+            Text("Пауза · ${s.wait} мс\nWhisper · ${ms(s.recognition)}\nДо первой фразы после распознавания · ${ms(s.processing)}\nЗапуск голоса · ${ms(s.synth)}",fontSize=14.sp)
+            Text("Прочерк означает, что этап пропущен или замер недоступен. Общее время включает ожидание очереди.",color=Dim,fontSize=12.sp)
+        }
+    }
+    if(samples.isNotEmpty())TextButton({Delays.clear()}){Text("Сбросить замеры")}
 }
 
 @Composable

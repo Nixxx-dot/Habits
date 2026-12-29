@@ -17,14 +17,16 @@ data class AiResult(val text: String?, val toolCalls: List<ToolCall>)
 
 /** Всё, что касается нейросети, живёт здесь. Чтобы подключить другого провайдера, правится только этот файл. */
 interface AiProvider {
-    suspend fun chat(messages: List<JSONObject>, tools: JSONArray?): AiResult
+    suspend fun chat(messages: List<JSONObject>, tools: JSONArray?, onPhrase:(suspend (String)->Unit)?=null): AiResult
 }
 
 /** Любой сервис с OpenAI-совместимым API: Groq, OpenRouter, Gemini (совместимый режим) и другие. */
-class OpenAiCompatProvider(baseUrl: String, private val model: String, private val key: String) : AiProvider {
+class OpenAiCompatProvider(baseUrl:String,private val model:String,private val key:String,
+    private val open:(URL)->HttpURLConnection={it.openConnection() as HttpURLConnection}
+) : AiProvider {
     private val base = baseUrl.trim().trimEnd('/')
 
-    override suspend fun chat(messages: List<JSONObject>, tools: JSONArray?): AiResult = withContext(Dispatchers.IO) {
+    override suspend fun chat(messages: List<JSONObject>, tools: JSONArray?, onPhrase:(suspend (String)->Unit)?): AiResult = withContext(Dispatchers.IO) {
         if (key.isBlank()) throw AiException("Не указан API-ключ.")
         if (base.isBlank() || model.isBlank()) throw AiException("Не указаны адрес API и модель.")
         val body = JSONObject()
@@ -34,20 +36,18 @@ class OpenAiCompatProvider(baseUrl: String, private val model: String, private v
         if (tools != null && tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
         if (base.contains("groq")) body.put("reasoning_effort", "low")
 
-        val raw = try {
-            post("$base/chat/completions", body.toString())
-        } catch (e: IOException) {
-            throw AiException("Нет связи с сервером. Проверь интернет.")
-        }
+        if(onPhrase!=null)body.put("stream",true)
         try {
-            parse(raw)
-        } catch (e: Exception) {
-            throw AiException("Неожиданный ответ сервера.")
+            post("$base/chat/completions",body,onPhrase)
+        } catch(e:IOException){
+            throw AiException("Нет связи с сервером. Проверь интернет.")
+        } catch(e:org.json.JSONException){
+            throw AiException("Неожиданный ответ модели.")
         }
     }
 
-    private fun post(url: String, json: String): String {
-        val c = URL(url).openConnection() as HttpURLConnection
+    private suspend fun post(url:String, body:JSONObject, onPhrase:(suspend (String)->Unit)?):AiResult {
+        val c = open(URL(url))
         try {
             c.instanceFollowRedirects=false
             c.requestMethod = "POST"
@@ -56,18 +56,30 @@ class OpenAiCompatProvider(baseUrl: String, private val model: String, private v
             c.doOutput = true
             c.setRequestProperty("Authorization", "Bearer $key")
             c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+            if(onPhrase!=null)c.setRequestProperty("Accept","text/event-stream")
+            c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
-            val text = (if (code in 200..299) c.inputStream else c.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            if (code in 200..299) return text
+            if(code in 200..299){
+                return c.inputStream.bufferedReader(Charsets.UTF_8).use{reader->
+                    if(onPhrase!=null && c.contentType.orEmpty().contains("event-stream",true))
+                        readChatStream(reader,onPhrase)
+                    else parse(reader.readText())
+                }
+            }
+            val text=c.errorStream?.bufferedReader()?.use{it.readText()}.orEmpty()
+            // Retry only an explicit refusal of streaming, before any output or action.
+            if(onPhrase!=null && code in listOf(400,406,422) && (code==406 || text.contains("stream",true))){
+                body.remove("stream")
+                c.disconnect()
+                return post(url,body,null)
+            }
             throw AiException(
                 when (code) {
                     401, 403 -> "Ключ не подошёл. Проверь его в настройках."
                     404 -> "Адрес или модель не найдены. Проверь настройки."
                     429 -> "Достигнут лимит запросов. Подожди минуту и повтори."
                     in 500..599 -> "Сервер сейчас недоступен. Попробуй позже."
-                    else -> "Ошибка $code: " + text.take(200)
+                    else -> "Модель отклонила запрос · $code"
                 }
             )
         } finally {

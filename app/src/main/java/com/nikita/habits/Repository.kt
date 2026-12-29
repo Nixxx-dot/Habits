@@ -33,10 +33,14 @@ class ItemRepository private constructor(private val ctx: Context) {
         @Volatile
         private var instance: ItemRepository? = null
 
-        fun get(ctx: Context): ItemRepository =
-            instance ?: synchronized(this) {
-                instance ?: ItemRepository(ctx.applicationContext).also { instance = it }
+        // A newly created Application must use its own data file and snapshot directory.
+        fun get(ctx: Context): ItemRepository {
+            val app=ctx.applicationContext
+            instance?.takeIf{it.ctx===app}?.let{return it}
+            return synchronized(this){
+                instance?.takeIf{it.ctx===app}?:ItemRepository(app).also{instance=it}
             }
+        }
     }
 
     private val file = AtomicFile(File(ctx.filesDir, "jarvis_data.json"))
@@ -277,6 +281,7 @@ class ItemRepository private constructor(private val ctx: Context) {
         }
         // после каждого изменения обновляем виджет (пока идёт загрузка, не трогаем)
         if (ready) {
+            if(prefs(ctx).contains(Rules.KEY))runCatching{Engine.schedule(ctx)}
             runCatching { TodayWidget.refresh(ctx) }
             runCatching { TodayCard.refresh(ctx) }
         }

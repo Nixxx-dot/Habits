@@ -64,6 +64,10 @@ object Brief {
             val week=analytics(all,7)
             if(week.scheduledTotal>0 || week.tasksOverdue>0)lines.add(advice(all))
         }
+        if(jarvis && ctx.trait(Trait.Initiative)>0 && Modes.effective(ctx)!=Mode.QUIET){
+            val suggestion=suggestNow(all,LocalDateTime.now(),ctx.trait(Trait.Initiative),Insights.list(ctx,ItemRepository.get(ctx)))
+            if(suggestion!=null)lines.add(suggestion.text)
+        }
         if(jarvis && prefs(ctx).getString("briefVoice","off")=="on" && !Microphone.manual){
             val intro=if(morning)"Доброе утро. " else "Итоги дня. "
             Speaker.say(ctx,intro+lines.joinToString(". "){it.trimEnd('.',':')},ttlMs=60000L)

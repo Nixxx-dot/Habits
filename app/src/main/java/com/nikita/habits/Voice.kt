@@ -101,7 +101,7 @@ class VoiceRecorder(private val ctx: Context) {
 
 /** Распознавание речи: Whisper на Groq, тот же ключ, что и у ассистента. */
 object Whisper {
-    suspend fun transcribe(ctx: Context, file: File): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun transcribe(ctx: Context, file: File,dialog:Boolean=false): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val key = AiSettings(ctx).groqKey()
             if (key.isBlank()) throw AiException("Добавь ключ Groq в «Настройки → Модель и характер».")
@@ -119,7 +119,7 @@ object Whisper {
                     fun field(name: String, value: String) {
                         out.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
                     }
-                    field("model", if(prefs(ctx).getString("whisper","")=="accurate")"whisper-large-v3" else "whisper-large-v3-turbo")
+                    field("model", if(prefs(ctx).getString("whisper","")=="accurate" && !(dialog && ctx.option("fastLive",false)))"whisper-large-v3" else "whisper-large-v3-turbo")
                     field("language", "ru")
                     field("response_format", "json")
                     field("temperature", "0")
@@ -155,7 +155,8 @@ object Whisper {
 /** Приоритет фразы в очереди озвучки. */
 enum class SpeechPriority { REPLY, IMPORTANT, NORMAL }
 
-private class Utterance(val text: String, val priority: SpeechPriority, val expiresAt: Long)
+private class Utterance(var text: String, val priority: SpeechPriority, val expiresAt: Long,
+                        val timing:Timing?=null,val continuation:Boolean=false,val privateAudio:Boolean=false,val headsetOnly:Boolean=false)
 
 /**
  * Озвучка через системный Android TTS (Silero/RuVoice, Piper, встроенный).
@@ -184,6 +185,24 @@ object Speaker {
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
+    @Volatile var generation=0L
+        private set
+
+    /** Warm-up alone must not mute the microphone. */
+    fun warm(ctx:Context){
+        if(!AiSettings(ctx).ttsEnabled || Modes.effective(ctx)==Mode.QUIET)return
+        val a=ctx.applicationContext
+        app=a
+        if(tts==null)ensureEngine(a)
+    }
+
+    internal fun phrase(ctx:Context,text:String,first:Boolean,trace:Timing){
+        val a=ctx.applicationContext
+        app=a
+        val s=clean(text)
+        if(s.isNotBlank())enqueue(a,Utterance(s,SpeechPriority.REPLY,System.currentTimeMillis()+180000L,trace,!first))
+    }
+
     /** Ответ на реплику хозяина: идёт сразу и перебивает остальное. */
     fun speak(ctx: Context, text: String) = say(ctx, text, SpeechPriority.REPLY, proactive = false)
 
@@ -191,7 +210,7 @@ object Speaker {
      * Фраза в очередь. proactive = true для сообщений, которые Jarvis говорит сам:
      * они проходят только в фоновом режиме и (по настройке) только в наушниках.
      */
-    fun say(ctx: Context, text: String, priority: SpeechPriority = SpeechPriority.NORMAL, proactive: Boolean = true, ttlMs: Long = 5 * 60_000L) {
+    fun say(ctx: Context, text: String, priority: SpeechPriority = SpeechPriority.NORMAL, proactive: Boolean = true, ttlMs: Long = 5 * 60_000L, privateAudio:Boolean=false,headsetOnly:Boolean=false) {
         val a = ctx.applicationContext
         app = a
         val s = AiSettings(a)
@@ -202,13 +221,14 @@ object Speaker {
         }
         val clean = clean(text)
         if (clean.isBlank()) return
-        val u = Utterance(clean, priority, System.currentTimeMillis() + ttlMs)
+        val u = Utterance(clean, priority, System.currentTimeMillis() + ttlMs,privateAudio=privateAudio,headsetOnly=headsetOnly)
         if(Looper.myLooper()==Looper.getMainLooper())enqueue(a,u) else main.post{enqueue(a,u)}
     }
 
     /** Замолкает сразу и очищает очередь. */
     fun stop() {
         fun stopOnMain(){
+            generation++
             queue.clear()
             preparing=false
             currentId = null
@@ -238,14 +258,22 @@ object Speaker {
     // ---------- очередь ----------
 
     private fun enqueue(a: Context, u: Utterance) {
-        if (u.priority == SpeechPriority.REPLY) {
+        if(u.continuation){
+            val last=queue.lastOrNull{it.timing===u.timing}
+            if(last!=null && last.text.length+u.text.length<1500){
+                last.text=last.text+" "+u.text
+                return
+            }
+        }
+        if (u.priority == SpeechPriority.REPLY && !u.continuation) {
+            if(u.timing==null)generation++
             queue.clear()
             preparing=false
             currentId = null
             current = null
             tts?.stop()
         }
-        if (queue.any { it.text == u.text }) return
+        if (!u.continuation && queue.any { it.text == u.text }) return
         val idx = queue.indexOfFirst { it.priority.ordinal > u.priority.ordinal }
         if (idx < 0) queue.addLast(u) else queue.add(idx, u)
         while (queue.size > 8) queue.removeLast()
@@ -272,7 +300,7 @@ object Speaker {
         preparing=false
         val now = System.currentTimeMillis()
         var next = queue.removeFirstOrNull()
-        while (next != null && (next.expiresAt < now || (next.priority!=SpeechPriority.REPLY &&
+        while (next != null && (next.expiresAt < now || (next.privateAudio && a.locked()) || (next.headsetOnly && !Alerts.canRead(a)) || (next.priority!=SpeechPriority.REPLY &&
             (!Modules.enabled(a,Screen.Smart) || !Modes.canSpeakProactively(a) ||
              (AiSettings(a).headphonesOnly && !headphonesConnected(a))))))next=queue.removeFirstOrNull()
         if (next == null) {
@@ -292,6 +320,17 @@ object Speaker {
         currentId = id
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, s.ttsVolume.coerceIn(0.1f, 1f)) }
         val result=runCatching{t.speak(next.text,TextToSpeech.QUEUE_FLUSH,params,id)}.getOrDefault(TextToSpeech.ERROR)
+        if(next.privateAudio){
+            val headset=next.headsetOnly || s.headphonesOnly
+            fun guard(){
+                if(currentId!=id)return
+                if(a.locked() || (headset && !headphonesConnected(a)) || (current?.headsetOnly==true && !Alerts.canRead(a))){
+                    t.stop()
+                    finished(id)
+                }else main.postDelayed({guard()},120)
+            }
+            guard()
+        }
         if(result==TextToSpeech.ERROR) finished(id)
         else main.postDelayed({
             if(currentId==id){
@@ -352,7 +391,10 @@ object Speaker {
     // ---------- движок ----------
 
     private val listener = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) {}
+        override fun onStart(utteranceId: String?) {
+            val at=voiceNow()
+            main.post{if(utteranceId==currentId)current?.timing?.started(at)}
+        }
         override fun onDone(utteranceId: String?) { main.post { finished(utteranceId) } }
         @Suppress("OVERRIDE_DEPRECATION")
         override fun onError(utteranceId: String?) { main.post { finished(utteranceId) } }
@@ -360,7 +402,7 @@ object Speaker {
     }
 
     private fun create(a: Context, pkg: String?) {
-        preparing=true
+        preparing=queue.isNotEmpty()
         val generation=++engineGeneration
         tts=TextToSpeech(a,TextToSpeech.OnInitListener{status->main.post{
             if(engineGeneration==generation)onInit(a,status)
@@ -463,13 +505,13 @@ class SpeakService : Service() {
 }
 
 /** Capture never waits for a network request. */
-class LiveListener(
+internal class LiveListener(
     private val ctx: Context,
     private val scope: CoroutineScope,
     private val onSpeechStart: () -> Unit,
     private val onHearing: (Boolean) -> Unit,
     private val onFailure: () -> Unit,
-    private val onUtterance: (File) -> Unit
+    private val onUtterance: (File,Timing) -> Unit
 ) {
     @Volatile private var job: Job? = null
     private val main=Handler(Looper.getMainLooper())
@@ -507,8 +549,9 @@ class LiveListener(
                             main.post{if(job!=null){onHearing(hearing);if(hearing)onSpeechStart()}}
                         }
                         if(pcm!=null){
+                            val timing=Timing("Live",gate.lastWait)
                             val file=speechFile(ctx,pcm)
-                            if(isActive)onUtterance(file) else file.delete()
+                            if(isActive)onUtterance(file,timing) else file.delete()
                         }
                     }
                 }

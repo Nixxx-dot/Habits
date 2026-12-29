@@ -221,7 +221,7 @@ class WakeService:Service(){
         notice=Notification.Builder(this,"wake").setSmallIcon(R.drawable.ic_mic)
             .setContentTitle(if(online)"Jarvis · голосовой диалог" else "Jarvis · локальные команды")
             .setContentIntent(open).setContentText("Запуск микрофона…").setOnlyAlertOnce(true).setOngoing(true)
-            .addAction(Notification.Action.Builder(R.drawable.ic_stop,"Остановить",stop).build())
+            .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,R.drawable.ic_stop),"Остановить",stop).build())
         try{startForeground(805,notice.build())}catch(e:Exception){status="Недоступно";stopSelf();return START_NOT_STICKY}
         running=true
         status="Запуск…"
@@ -229,7 +229,7 @@ class WakeService:Service(){
         job.launch(Dispatchers.IO){
             try{
                 org.vosk.Model(modelDir(this@WakeService).absolutePath).use{model->
-                    org.vosk.Recognizer(model,16000f,grammar).use{rec->runLoop(rec)}
+                    org.vosk.Recognizer(model,16000f,localGrammar()).use{rec->runLoop(rec)}
                 }
             }catch(e:CancellationException){throw e}
             catch(e:Throwable){
@@ -242,7 +242,16 @@ class WakeService:Service(){
     }
 
     private val grammar="""["джарвис","джервис","громче","тише","пауза","включи музыку","следующий трек","предыдущий трек","заряд телефона","что дальше","что сейчас","который час","сколько времени","хватит","[unk]"]"""
-    private data class Input(val text:String="",val audio:ByteArray?=null,val restricted:Boolean=false)
+    private fun localGrammar():String{
+        if(online || Engine.level(this)==0)return grammar
+        val commands=org.json.JSONArray(grammar)
+        Rules.enabled(this).filter{it.trigger==Trigger.VOICE}.forEach{
+            val phrase=norm(it.arg)
+            if(phrase.length<=64 && phrase.matches(Regex("[а-я ]+")))commands.put(phrase)
+        }
+        return commands.toString()
+    }
+    private data class Input(val text:String="",val audio:ByteArray?=null,val restricted:Boolean=false,val waitMs:Int=0,val at:Long=voiceNow())
 
     private suspend fun runLoop(rec:org.vosk.Recognizer){
         var follow=false
@@ -272,10 +281,12 @@ class WakeService:Service(){
                 continue
             }
             try{
+                val trace=Timing(if(online)"После имени" else "Vosk",input.waitMs,input.at)
                 val text=if(input.audio==null)input.text else {
                     show("Распознаю · Whisper")
                     val file=speechFile(this,input.audio)
-                    try{Whisper.transcribe(this,file).getOrThrow()}finally{file.delete()}
+                    trace.startRecognition()
+                    try{Whisper.transcribe(this,file,dialog=true).getOrThrow()}finally{file.delete();trace.recognized()}
                 }
                 currentCoroutineContext().ensureActive()
                 if(Microphone.manual)continue
@@ -292,15 +303,20 @@ class WakeService:Service(){
                 }
                 show("Jarvis обрабатывает запрос")
                 val restricted=input.restricted || locked()
+                val output=VoiceOutput(this,trace){
+                    !Microphone.manual && !locked() && running && prefs(this).getString("wakeReply","yes")=="yes"
+                }
                 val answer=withContext(Dispatchers.Main.immediate){
                     if(restricted || locked())lockedAnswer(normalized)
-                    else if(!online)quickAnswer(normalized)
-                    else Conversation.get(this@WakeService).wake(text)
+                    else if(!online)SceneVoice.command(this@WakeService,normalized,true)?:quickAnswer(normalized)
+                    else Conversation.get(this@WakeService).wake(text,output)
                 }
                 if(Microphone.manual)continue
                 val safe=if(!restricted && locked())"Разблокируй телефон для просмотра ответа." else answer
                 if(!restricted)lastAnswer=safe else lastAnswer=""
-                if(JarvisCommands.parse(normalized)!=JarvisCommand.STOP_SPEAKING)respond(safe,restricted && normalized in schedulePhrases)
+                if(JarvisCommands.parse(normalized)!=JarvisCommand.STOP_SPEAKING)
+                    respond(safe,restricted && normalized in schedulePhrases,output.delivered,trace)
+                trace.complete()
                 follow=WakeWindow.afterReply(online,policy.getBoolean("follow",true),Microphone.manual)
             }catch(e:CancellationException){throw e}
             catch(e:Exception){
@@ -315,6 +331,8 @@ class WakeService:Service(){
     private fun canRead()=policy.getBoolean("privateRead",false) && Speaker.headphonesConnected(this)
     private fun lockedAnswer(t:String):String{
         val command=JarvisCommands.parse(t)
+        if(Engine.level(this)==0 && command!=JarvisCommand.BATTERY_LEVEL && command!=JarvisCommand.UNKNOWN)
+            return "Управление телефоном отключено."
         if(t in schedulePhrases && canRead())return quickAnswer(t)
         if(t in listOf("который час","сколько времени") || command in setOf(
             JarvisCommand.VOLUME_DOWN,JarvisCommand.VOLUME_UP,JarvisCommand.MUSIC_NEXT,
@@ -325,13 +343,19 @@ class WakeService:Service(){
 
     private fun quickAnswer(t:String)=localCommand(this,ItemRepository.get(this),t)?.text?:"Повтори команду."
 
-    private suspend fun respond(answer:String,privateRead:Boolean){
+    private suspend fun respond(answer:String,privateRead:Boolean,started:Boolean=false,trace:Timing?=null){
         if(prefs(this).getString("wakeReply","yes")!="yes" || !AiSettings(this).ttsEnabled ||
             Modes.effective(this)==Mode.QUIET || (privateRead && !canRead()))return
         show("Отвечаю…")
         answering=true
         try{
-            withContext(Dispatchers.Main.immediate){Speaker.speak(this@WakeService,answer)}
+            if(!started)withContext(Dispatchers.Main.immediate){
+                if(trace==null)Speaker.speak(this@WakeService,answer)
+                else{
+                    trace.requested()
+                    Speaker.phrase(this@WakeService,answer,true,trace)
+                }
+            }
             while(Speaker.isSpeaking() && !Microphone.manual){
                 if(privateRead && !canRead()){Speaker.stop();break}
                 if(!privateRead && online && policy.getBoolean("follow",true) && Speaker.headphonesConnected(this))break
@@ -356,8 +380,9 @@ class WakeService:Service(){
             gate.reset()
             rec.reset()
             show("Слушаю · $seconds с")
+            if(prefs(this).getString("wakeReply","yes")=="yes")job.launch{Speaker.warm(this@WakeService)}
             signal()
-            muteUntil=now+180
+            muteUntil=now+120
         }
         if(follow && !speaking)arm(android.os.SystemClock.elapsedRealtime(),10)
         else show(if(follow)"Отвечаю · можно перебить" else standby)
@@ -390,7 +415,7 @@ class WakeService:Service(){
                     show("Слышу команду")
                 }
                 if(started && !gate.capturing && audio==null)show("Слушаю…")
-                if(audio!=null)return Input(audio=audio,restricted=restricted || locked())
+                if(audio!=null)return Input(audio=audio,restricted=restricted || locked(),waitMs=gate.lastWait)
                 continue
             }
             val final=rec.acceptWaveForm(frame,n)

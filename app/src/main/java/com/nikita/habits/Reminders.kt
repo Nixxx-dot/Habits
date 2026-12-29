@@ -199,5 +199,6 @@ class BootReceiver : BroadcastReceiver() {
         Reminders.scheduleAll(ctx, ItemRepository.get(ctx).all())
         TodayCard.refresh(ctx)
         Brief.schedule(ctx)
+        Engine.schedule(ctx)
     }
 }

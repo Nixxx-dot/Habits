@@ -75,7 +75,10 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); VoiceRequest.check(intent); AddRequest.check(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); VoiceRequest.check(intent); AddRequest.check(intent); scenes(intent) }
+    private fun scenes(i:Intent?){
+        if(i?.action=="com.nikita.habits.SCENARIOS"){i.action=null;Engine.navigate=true}
+    }
     override fun onStart() { super.onStart(); Speaker.appVisible = true; Maintenance.onOpen(applicationContext, ItemRepository.get(this)) }
     override fun onStop() { super.onStop(); Speaker.appVisible = false }
 
@@ -84,11 +87,13 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) VoiceRequest.check(intent)
         if (savedInstanceState == null) AddRequest.check(intent)
 
+        if(savedInstanceState==null)scenes(intent)
         Look.init(this)
         val repo = ItemRepository.get(this)
         Reminders.scheduleAll(this, repo.all())
         TodayCard.refresh(this)
         Brief.schedule(this)
+        Engine.schedule(this)
         setContent {
             Theme {
                 var splash by rememberSaveable { mutableStateOf(true) }
@@ -111,7 +116,7 @@ enum class Screen(val label: String) {
     Search("Поиск"),
     ScreenTime("Экранное время"),
     Analytics("Аналитика"),
-    Studio("Оформление"), Focus("Фокус"), Smart("Jarvis"), Block("Блокировка"),
+    Studio("Оформление"), Focus("Фокус"), Smart("Jarvis"), Scenarios("Сценарии"), Block("Блокировка"),
     Archive("Архив"),
     History("История"),
     Settings("Настройки"),
@@ -195,6 +200,18 @@ fun App(repo: ItemRepository) {
 
     fun refresh() { items = repo.all() }
     val inboxCount = items.count { it.inInbox }
+    LaunchedEffect(Engine.navigate){
+        if(Engine.navigate){
+            Engine.navigate=false
+            if(Modules.enabled(ctx,Screen.Scenarios)){
+                Engine.openCount++
+                screen=Screen.Scenarios
+                showEditor=false
+                if(drawer.isOpen)drawer.close()
+            }
+        }
+    }
+    LaunchedEffect(Engine.revision){refresh()}
     LaunchedEffect(VoiceRequest.pending) {
         if (VoiceRequest.pending) {
             if(!Modules.enabled(ctx,Screen.Smart)){
@@ -263,7 +280,7 @@ fun App(repo: ItemRepository) {
                         )
                     }
                 }
-                listOf(Screen.Today,Screen.Base,Screen.Inbox,Screen.Focus,Screen.Smart).forEach{entry(it)}
+                listOf(Screen.Today,Screen.Base,Screen.Inbox,Screen.Focus,Screen.Smart,Screen.Scenarios).forEach{entry(it)}
                 if(Modules.enabled(ctx,Screen.Analytics)||Modules.enabled(ctx,Screen.ScreenTime))Fold("Статистика"){entry(Screen.Analytics);entry(Screen.ScreenTime)}
                 if(listOf(Screen.Block,Screen.Archive,Screen.History).any{Modules.enabled(ctx,it)})Fold("Управление"){entry(Screen.Block);entry(Screen.Archive);entry(Screen.History)}
                 entry(Screen.Studio)
@@ -355,6 +372,7 @@ fun App(repo: ItemRepository) {
                 Screen.Block -> BlockPage(pad)
                 Screen.Studio -> StudioPage(pad)
                 Screen.Focus -> FocusPage(items, pad)
+                Screen.Scenarios -> ScenarioPage(pad)
                 Screen.Smart -> SmartPage(pad, items) { assistant.send(it); screen = Screen.Today }
                 Screen.Search -> SearchScreen(items, pad, onEdit = { editing = it; showEditor = true })
                 Screen.History -> HistoryScreen(repo, items, pad, onUndo = { undoLast() })

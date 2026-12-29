@@ -108,6 +108,9 @@ fun TodayScreen(
                     Modifier else Modifier.fillParentMaxHeight(0.72f)
             )
         }
+        if(jarvis && !assistant.expanded && !assistant.liveOn)item(key="initiative"){
+            InitiativeCard(ctx,items,clock){assistant.send(it)}
+        }
         if(FocusLog.current(ctx)!=null)item {
             Dashboard("focus",next,false,null,todays,now,navigate,onEdit,onToggle)
         }
