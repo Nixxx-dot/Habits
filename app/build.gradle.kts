@@ -20,6 +20,8 @@ android {
         buildConfigField("String", "SOURCE_REPO", "\"$sourceRepo\"")
     }
     buildFeatures { compose = true; buildConfig = true }
+    // Keep every supported ABI in the single APK, compress native speech libraries for delivery.
+    packaging { jniLibs { useLegacyPackaging = true } }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -29,6 +31,7 @@ android {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("com.alphacephei:vosk-android:0.3.47")
     implementation("net.java.dev.jna:jna:5.13.0@aar")

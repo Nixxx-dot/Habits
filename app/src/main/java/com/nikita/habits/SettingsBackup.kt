@@ -18,6 +18,7 @@ object SettingsBackup {
     private val numbers=setOf("begin","finish","break","zoom","morning_time","evening_time")
     fun validate(settings:JSONObject?){
         if(settings==null)return
+        if(settings.has("mind19"))Mind.validate(settings.getJSONObject("mind19"))
         if(settings.has("knowledge17"))Knowledge.decode(settings.getJSONArray("knowledge17"))
         for(f in FILES){
             if(!settings.has(f))continue
@@ -51,6 +52,7 @@ object SettingsBackup {
             root.put(f, o)
         }
         root.put("knowledge17",Knowledge.export(ctx))
+        root.put("mind19",Mind.export(ctx))
         return root
     }
 
@@ -66,7 +68,7 @@ object SettingsBackup {
             val e=pref.edit()
             for (k in o.keys()) {
                 // Never send an existing key to an address from an imported file.
-                if(k=="custom_base" && !o.has("key_custom") && !pref.getString("key_custom","").isNullOrBlank()
+                if(k in setOf("custom_base","ollama_base") && !o.has("key_"+k.substringBefore("_")) && !pref.getString("key_"+k.substringBefore("_"),"").isNullOrBlank()
                     && o.getString(k)!=pref.getString(k,"")) continue
                 if(k==Rules.KEY)e.putString(k,Rules.encode(Rules.decode(o.getString(k)).map{it.copy(enabled=false,auto=false)}))
                 else if(k in decimals) e.putFloat(k,o.getDouble(k).toFloat())
@@ -81,6 +83,12 @@ object SettingsBackup {
                 n++
             }
             e.apply()
+        }
+        settings.optJSONObject("mind19")?.let{
+            Mind.restore(ctx,it)
+            Mind.draft=null
+            NightJob.schedule(ctx)
+            n+=it.getJSONArray("items").length()
         }
         Controls.forget(ctx)
         Engine.reset(ctx,null)

@@ -200,10 +200,9 @@ internal object Engine{
                 Act.REPORT->localCommand(c,repo,"итоги дня")!!.text
                 Act.SUMMARY->LocalAlerts.summary(c)
                 Act.AI->{
-                    val settings=AiSettings(c)
-                    if(settings.key().isBlank())throw ActionError("добавь ключ модели")
+                    if(!Models.ready(c))throw ActionError("добавь ключ модели")
                     val t=withTimeoutOrNull(45000){
-                        settings.provider().chat(listOf(JSONObject().put("role","user").put("content",s.value)),null).text
+                        Models.provider(c,Lane.SCENE,setOf("scene")).chat(listOf(JSONObject().put("role","user").put("content",s.value)),null).text
                     }?.take(1200)?:throw ActionError("нет ответа")
                     if(c.locked() || r !in Rules.enabled(c) || level(c)==0)throw ActionError("ответ отменён")
                     result=t

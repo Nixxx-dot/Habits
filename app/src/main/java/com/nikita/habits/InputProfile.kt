@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 
 internal object InputProfile {
+    var signal by mutableStateOf("Слушаю")
     var route by mutableStateOf("")
     fun source(c:Context)=if(prefs(c).getString("inputMode","")=="speech")
         MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.MIC
@@ -41,17 +42,30 @@ internal object InputProfile {
     val p=prefs(c)
     var target by remember{mutableStateOf(p.getString("inputRoute","auto"))}
     var speech by remember{mutableStateOf(p.getString("inputMode","")=="speech")}
-    var sensitive by remember{mutableStateOf(p.getString("sensitivity","")=="high")}
     Fold("Микрофон и Live"){
         Text("Изменения применятся при следующем запуске записи. Android может выбрать другой вход.",color=Dim)
         for((id,title) in listOf("auto" to "Автоматически","phone" to "Телефон","headset" to "Гарнитура")){
             PermRow((if(id==target)"✓  " else "")+title){target=id;p.edit().putString("inputRoute",id).apply()}
         }
-        SwitchRow("Обработка речи Android","По умолчанию используется обычный микрофон.",speech){
+        SwitchRow("Обработка речи Android","Режим речи и доступное на устройстве подавление шума для Live и активации. Если пропадают слова, выключи.",speech){
             speech=it;p.edit().putString("inputMode",if(it)"speech" else "mic").apply()
         }
-        SwitchRow("Тихий голос","Повышает чувствительность Live. В шумной комнате возможны лишние срабатывания.",sensitive){
-            sensitive=it;p.edit().putString("sensitivity",if(it)"high" else "normal").apply()
+        var allow by remember{mutableStateOf(c.option("voiceInterrupt",false))}
+        SwitchRow("Можно перебивать в наушниках","Live и диалог после имени будут слушать речь и во время ответа. На динамике микрофон всегда ждёт конца озвучки.",allow){
+            allow=it
+            p.edit().putString("voiceInterrupt",if(it)"on" else "off").apply()
+        }
+        Fold("Чувствительность · Silero"){
+            Text("Фон оценивается на телефоне. Речь с телевизора и другие голоса тоже могут быть распознаны.",color=Dim)
+            for((key,title) in listOf("sensitivity" to "Телефон","headsetSensitivity" to "Гарнитура")){
+                var mode by remember(key){mutableStateOf(p.getString(key,p.getString("sensitivity","normal")))}
+                Text(title,color=Look.ink)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                    for((id,label) in listOf("low" to "Шумно","normal" to "Обычно","high" to "Тихо")){
+                        TextButton({mode=id;p.edit().putString(key,id).apply()}){Text((if(mode==id)"✓ " else "")+label)}
+                    }
+                }
+            }
         }
         var accurate by remember{mutableStateOf(p.getString("whisper","")=="accurate")}
         SwitchRow("Точное распознавание","Whisper Large V3 вместо Turbo для всех сетевых режимов. Ответ может занять больше времени.",accurate){
@@ -62,7 +76,7 @@ internal object InputProfile {
         PaceSettings(c)
         Meter(c)
         Text("Последний вход · "+InputProfile.route.ifBlank{"ещё нет записи"},color=Dim)
-        TextButton({Speaker.speak(c,"Я Джарвис. Проверка голоса.")}){Text("Проверить голос")}
+        TextButton({Speaker.speak(c,"Я здесь. Вечер свободен с 17:00 до 21:00.")}){Text("Проверить голос")}
         if(!AiSettings(c).ttsEnabled || Modes.effective(c)==Mode.QUIET)Text("Для голосовых ответов включи озвучку и выйди из тихого режима.")
         Fold("Задержки голоса"){TimingPanel()}
     }
@@ -90,7 +104,7 @@ internal fun Flag(c:Context,id:String,title:String,note:String,default:Boolean=t
             TextButton({save(n)}){Text(t,fontSize=13.sp)}
         }
     }
-    Flag(c,"voiceAdaptive","Учитывать темп","Добавлять до 280 мс на коротких фразах и при паузах внутри предложения.")
+    Flag(c,"voiceAdaptive","Учитывать темп","Добавлять до 224 мс, если были паузы внутри фразы.")
     Flag(c,"voiceJoin","Склеивать реплики Live","Если ты продолжаешь мысль во время распознавания, Jarvis подождёт продолжения.")
     Flag(c,"voiceStream","Говорить по фразам","Начать озвучку до конца ответа. Отключи, если выбранный сервис не поддерживает поток.")
 }
@@ -153,7 +167,7 @@ private fun Meter(c:Context){
             }
             status=when{
                 peak<80 -> "Очень тихо. Проверь выбранный вход."
-                peak<240 -> "Слабый сигнал. Попробуй «Тихий голос»."
+                peak<240 -> "Слабый сигнал. Попробуй настройку «Тихо»."
                 else -> "Сигнал есть · "+InputProfile.route
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}

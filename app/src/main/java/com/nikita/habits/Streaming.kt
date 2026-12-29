@@ -16,10 +16,13 @@ internal class ChatStream {
     private val answer=StringBuilder()
     private var finish:String?=null
     private var ended=false
+    private var tokens=0
     fun accept(data:String):String {
         if(data=="[DONE]"){ended=true;return ""}
         val obj=JSONObject(data)
         if(obj.has("error"))throw AiException("Провайдер прервал генерацию.")
+        val usage=obj.optJSONObject("usage")?:obj.optJSONObject("x_groq")?.optJSONObject("usage")
+        if(usage!=null)tokens=usage.optInt("total_tokens",0)
         val part=obj.optJSONArray("choices")?.optJSONObject(0)?:return ""
         if(part.optInt("index",0)!=0)return ""
         if(!part.isNull("finish_reason"))finish=part.getString("finish_reason")
@@ -53,7 +56,7 @@ internal class ChatStream {
             ToolCall(call.id.ifBlank{"call_$index"},call.name.toString(),args)
         }
         if(actions.isEmpty() && answer.isBlank())throw AiException("Модель вернула пустой ответ.")
-        return AiResult(answer.toString(),actions)
+        return AiResult(answer.toString(),actions,tokens)
     }
 }
 

@@ -98,6 +98,9 @@ internal fun prepareBackup(text:String,repo:ItemRepository):ImportPreview{
                 }
             }
         }
+        if(settings.has("mind19"))runCatching{Mind.validate(settings.getJSONObject("mind19"))}.getOrElse{
+            throw ImportIssue("Журнал Jarvis в копии повреждён. Данные не изменены.")
+        }
         if(settings.has("knowledge17"))runCatching{Knowledge.decode(settings.getJSONArray("knowledge17"))}.getOrElse{
             throw ImportIssue("База знаний в копии повреждена. Данные не изменены.")
         }

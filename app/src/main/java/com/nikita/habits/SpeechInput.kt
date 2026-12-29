@@ -46,8 +46,16 @@ internal object Microphone {
         val size=AudioRecord.getMinBufferSize(16000,ch,fmt)
         check(size>0)
         val rec=AudioRecord(InputProfile.source(c),16000,ch,fmt,maxOf(32000,size))
+        var denoiser:android.media.audiofx.NoiseSuppressor?=null
         try {
             check(rec.state==AudioRecord.STATE_INITIALIZED)
+            if(prefs(c).getString("inputMode","")=="speech"){
+                denoiser=runCatching{
+                    if(android.media.audiofx.NoiseSuppressor.isAvailable())
+                        android.media.audiofx.NoiseSuppressor.create(rec.audioSessionId) else null
+                }.getOrNull()
+                runCatching{denoiser?.setEnabled(true)}
+            }
             InputProfile.preferred(c)?.let{runCatching{rec.setPreferredDevice(it)}}
             currentCoroutineContext().ensureActive()
             rec.startRecording()
@@ -56,6 +64,7 @@ internal object Microphone {
             return block(rec)
         }finally{
             runCatching{rec.stop()}
+            runCatching{denoiser?.release()}
             rec.release()
         }
     }
@@ -172,7 +181,9 @@ internal fun speechFile(c:Context,pcm:ByteArray):File{
 
 internal fun usableTranscript(text:String):Boolean {
     val t=text.trim().lowercase().trimEnd('.','!','?')
-    if(t.length<3 && t!="да")return false
+    if(t in setOf("да","нет","не","угу","ага","ок","ну","эй","стоп"))return true
+    if(t.count{it.isLetterOrDigit()}<2 || t.matches(Regex("""[\[(]?(?:музыка|шум|смех|тишина|аплодисменты|music|noise)[\])]?""")) ||
+        t.matches(Regex("""(\S{1,20})(?:[ ,.!]+\1){3,}""")))return false
     return listOf("субтитр","продолжение следует","спасибо за просмотр","подписывайтесь").none{it in t}
 }
 

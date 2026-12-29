@@ -130,8 +130,8 @@ private suspend fun installModel(c:Context)=withContext(Dispatchers.IO){
     var loading by remember{mutableStateOf(false)}
     var installed by remember{mutableStateOf(modelDir(c).isDirectory)}
     fun start(){
-        if(c.getSharedPreferences("wake_policy",0).getBoolean("dialog",false) && AiSettings(c).groqKey().isBlank()){
-            WakeService.status="Добавь ключ Groq в настройках модели или выключи сетевой диалог."
+        if(c.getSharedPreferences("wake_policy",0).getBoolean("dialog",false) && !Models.voiceReady(c)){
+            WakeService.status="Настрой Groq или Cloudflare или выключи сетевой диалог."
             return
         }
         runCatching{c.startForegroundService(Intent(c,WakeService::class.java))}.onFailure{WakeService.status="Система запретила запуск"}
@@ -145,7 +145,7 @@ private suspend fun installModel(c:Context)=withContext(Dispatchers.IO){
     Text(WakeService.status,color=Look.ink,fontSize=18.sp)
     Text("Vosk определяет имя на телефоне. Скажи «Джарвис», дождись сигнала и задай вопрос. Микрофон работает до остановки через уведомление или здесь.",color=Dim)
     if(!WakeService.running){
-        SwitchRow("Диалог после имени","После активации запись фразы уходит в Groq Whisper, текст и контекст — выбранной модели. Нужен ключ Groq. Возможны ошибочные активации.",online){
+        SwitchRow("Диалог после имени","После активации запись фразы уходит в выбранный сервис Whisper, текст и контекст — выбранной модели. Возможны ошибочные активации.",online){
             online=it;policy.edit().putBoolean("dialog",it).apply()
         }
         if(online){
@@ -358,17 +358,19 @@ class WakeService:Service(){
             }
             while(Speaker.isSpeaking() && !Microphone.manual){
                 if(privateRead && !canRead()){Speaker.stop();break}
-                if(!privateRead && online && policy.getBoolean("follow",true) && Speaker.headphonesConnected(this))break
+                if(!privateRead && online && policy.getBoolean("follow",true) && option("voiceInterrupt",false) && Speaker.headphonesConnected(this))break
                 delay(80)
             }
-            if(!Speaker.isSpeaking())delay(300)
+            if(!Speaker.isSpeaking())delay(if(Speaker.headphonesConnected(this))100L else 280L)
         }finally{answering=false}
     }
 
     /** Standby feeds Vosk only. A network clip starts after the activation cue. */
     private suspend fun capture(mic:AudioRecord,rec:org.vosk.Recognizer,follow:Boolean):Input?{
-        val frame=ShortArray(320)
-        val gate=SpeechGate.from(this)
+        val frame=ShortArray(512)
+        val interrupt=option("voiceInterrupt",false)
+        val gate=if(online)NeuralGate.from(this) else null
+        try {
         val window=WakeWindow(follow)
         var restricted=locked()
         var muteUntil=0L
@@ -377,7 +379,7 @@ class WakeService:Service(){
         fun arm(now:Long,seconds:Int){
             window.arm(now,seconds)
             restricted=locked()
-            gate.reset()
+            gate?.reset()
             rec.reset()
             show("Слушаю · $seconds с")
             if(prefs(this).getString("wakeReply","yes")=="yes")job.launch{Speaker.warm(this@WakeService)}
@@ -390,24 +392,27 @@ class WakeService:Service(){
         while(currentCoroutineContext().isActive && !Microphone.manual){
             val n=mic.read(frame,0,frame.size)
             check(n>0)
-            if(reads++%25==0){
+            if(reads++%12==0){
+                gate?.route(mic.routedDevice)
                 InputProfile.route=InputProfile.describe(mic.routedDevice)
                 headset=Speaker.headphonesConnected(this)
             }
             val now=android.os.SystemClock.elapsedRealtime()
             if(now<muteUntil)continue
-            if(Speaker.isSpeaking()){
+            val talking=Speaker.isSpeaking()
+            gate?.barge=talking
+            if(talking){
                 speaking=true
-                if(!window.waiting || !headset)continue
+                if(!window.waiting || !headset || !interrupt)continue
             }else if(speaking){
                 speaking=false
-                if(!gate.capturing){
+                if(gate?.capturing!=true){
                     if(window.waiting)arm(now,10) else {rec.reset();muteUntil=now+350}
                     continue
                 }
             }
-            if(window.expired(now,gate.capturing))return Input()
-            if(online && window.waiting){
+            if(window.expired(now,gate?.capturing==true))return Input()
+            if(online && window.waiting && gate!=null){
                 val started=gate.capturing
                 val audio=gate.feed(frame,n)
                 if(!started && gate.capturing){
@@ -431,6 +436,7 @@ class WakeService:Service(){
                 return Input(raw,restricted=locked())
         }
         return null
+        }finally{gate?.close()}
     }
 
     override fun onDestroy(){

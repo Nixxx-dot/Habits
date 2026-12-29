@@ -62,7 +62,7 @@ internal data class Hit(val fact:Fact,val fragment:String,val score:Double)
 internal object Knowledge {
     private const val LIMIT=5*1024*1024
     private var cache:Pair<File,List<Fact>>?=null
-    private val secret=Regex("""(?i)(?:\bsk-[a-z0-9_-]{9,}|gsk_[a-z0-9]+|api[ _-]?key|парол|секретн.{0,8}ключ|код подтверждения|bearer\s|токен доступа)""",RegexOption.IGNORE_CASE)
+    private val secret=Regex("""(?i)(?:\bsk-[a-z0-9_-]{9,}|gsk_[a-z0-9]+|AIza[0-9a-z_-]{24,}|[0-9a-z_-]{38,}|api[ _-]?key|парол|секретн.{0,8}ключ|код подтверждения|bearer\s|токен доступа)""",RegexOption.IGNORE_CASE)
     fun sensitive(text:String)=secret.containsMatchIn(text)
     fun settings(c:Context)=c.getSharedPreferences("private_library",0)
     var revision by mutableIntStateOf(0)
@@ -218,9 +218,8 @@ internal object Knowledge {
         return results.sortedWith(compareByDescending<Hit>{it.score}.thenByDescending{it.fact.time}).take(limit)
     }
     suspend fun expand(c:Context,query:String):String{
-        val a=AiSettings(c)
-        require(a.key().isNotBlank()){"Добавь ключ модели или используй обычный поиск."}
-        val response=a.provider().chat(listOf(
+        require(Models.ready(c)){"Добавь ключ модели или используй обычный поиск."}
+        val response=Models.provider(c,Lane.STUDY,setOf("memory")).chat(listOf(
             JSONObject().put("role","system").put("content","Верни только 5 коротких синонимов или связанных понятий для поиска по русским заметкам через пробел."),
             JSONObject().put("role","user").put("content",query.take(240))),null)
         return query+" "+response.text.orEmpty().take(128)

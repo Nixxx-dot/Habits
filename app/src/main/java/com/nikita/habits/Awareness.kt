@@ -133,7 +133,7 @@ internal object Awareness{
             if(("сводк" in t) && !c.option("briefVoice",false))reasons+="Чтение сводок выключено."
             if("микрофон" in t || "лайв" in t || "live" in t || "слыш" in t){
                 if(c.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)reasons+="Микрофон не разрешён."
-                if(p.groqKey().isBlank())reasons+="Для Live нужен ключ Groq."
+                if(!Models.voiceReady(c))reasons+="Для Live настрой Groq или Cloudflare."
                 reasons+="Последний вход · "+InputProfile.route.ifBlank{"не определён"}+". Пауза "+c.pauseMs()+" мс."
             }
         }

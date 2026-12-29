@@ -38,6 +38,7 @@ internal fun InputStream.limitedText(limit:Int=BACKUP_LIMIT):String {
 class LifeApp:Application(){
     override fun onCreate(){
         super.onCreate()
+        if(Mind.p(this).getBoolean("night",false))runCatching{NightJob.schedule(this)}
         val previous=Thread.getDefaultUncaughtExceptionHandler() ?: return
         Thread.setDefaultUncaughtExceptionHandler { thread,error ->
             try { Journal.record(this,"Сбой",error) } finally { previous.uncaughtException(thread,error) }
@@ -130,7 +131,7 @@ internal object Maintenance {
     fun flag(on:Boolean)=if(on)"да" else "нет"
     val notif=c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
     val exact=Build.VERSION.SDK_INT<31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
-    Text("4LIFE 1.7 · ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n"+
+    Text("4LIFE 1.9 · ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n"+
         "Уведомления: ${flag(notif)}\nТочные напоминания: ${flag(exact)}\n"+
         "Микрофон разрешён: ${flag(c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==0)}\n"+
         "Статистика: ${flag(ScreenTime.hasAccess(c))}\nМодель Vosk: ${flag(File(c.noBackupFilesDir,"ru022").isDirectory)}\n"+

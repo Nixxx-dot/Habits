@@ -193,6 +193,9 @@ internal fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply?
             TextButton({send("Настрой себя")}){Text("Настрой себя →")}
         }
         SectionFinder(Screen.Smart){query->
+        if(SectionSearch.match("Рабочий стол",query)){
+            Feature("Рабочий стол","Мысли, проекты и характер Jarvis","Открыть →",null,action={Mind.visible=true})
+        }
         if(SectionSearch.match("База знаний",query)){
             Feature("База знаний","Заметки, ссылки и документы","Открыть →",null,action={Knowledge.open()})
         }

@@ -19,8 +19,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.NoiseSuppressor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -99,10 +97,11 @@ class VoiceRecorder(private val ctx: Context) {
     }
 }
 
-/** Распознавание речи: Whisper на Groq, тот же ключ, что и у ассистента. */
+/** Распознавание по выбранному голосовому маршруту. */
 object Whisper {
     suspend fun transcribe(ctx: Context, file: File,dialog:Boolean=false): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            Models.recognize(ctx,file,dialog){
             val key = AiSettings(ctx).groqKey()
             if (key.isBlank()) throw AiException("Добавь ключ Groq в «Настройки → Модель и характер».")
             val boundary = "----habits" + System.currentTimeMillis()
@@ -110,8 +109,8 @@ object Whisper {
             try {
                 c.instanceFollowRedirects=false
                 c.requestMethod = "POST"
-                c.connectTimeout = 15_000
-                c.readTimeout = 60_000
+                c.connectTimeout = 6000
+                c.readTimeout = if(dialog)16000 else 40000
                 c.doOutput = true
                 c.setRequestProperty("Authorization", "Bearer $key")
                 c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -139,12 +138,13 @@ object Whisper {
                             401, 403 -> "Ключ Groq не подошёл."
                             429 -> "Лимит запросов, подожди минуту."
                             else -> "Ошибка распознавания: $code"
-                        }
+                        },code==429 || code>=500
                     )
                 }
                 JSONObject(body).optString("text", "").trim()
             } finally {
                 c.disconnect()
+            }
             }
         }.recoverCatching { e ->
             if (e is IOException) throw AiException("Нет связи с сервером.") else throw e
@@ -322,7 +322,7 @@ object Speaker {
         val id = "habits-${++counter}"
         currentId = id
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, s.ttsVolume.coerceIn(0.1f, 1f)) }
-        val result=runCatching{t.speak(next.text,TextToSpeech.QUEUE_FLUSH,params,id)}.getOrDefault(TextToSpeech.ERROR)
+        val result=runCatching{t.speak(SpokenRussian.render(next.text),TextToSpeech.QUEUE_FLUSH,params,id)}.getOrDefault(TextToSpeech.ERROR)
         if(next.privateAudio){
             val headset=next.headsetOnly || s.headphonesOnly
             fun guard(){
@@ -345,9 +345,14 @@ object Speaker {
 
     private fun finished(id: String?) {
         if (id != currentId) return
+        val pause=if(queue.firstOrNull()?.continuation==true && current?.text?.lastOrNull() in listOf('.','!','?','…'))85L else 0L
         current = null
         currentId = null
-        pump()
+        if(pause==0L)pump() else{
+            val stamp=generation
+            preparing=true
+            main.postDelayed({if(stamp==generation && current==null)pump()},pause)
+        }
     }
 
     private fun finishAll() {
@@ -513,7 +518,8 @@ internal class LiveListener(
     private val scope: CoroutineScope,
     private val onSpeechStart: () -> Unit,
     private val onHearing: (Boolean) -> Unit,
-    private val onFailure: () -> Unit,
+    private val replyInProgress: () -> Boolean,
+    private val onFailure: (String) -> Unit,
     private val onUtterance: (File,Timing) -> Unit
 ) {
     @Volatile private var job: Job? = null
@@ -526,27 +532,35 @@ internal class LiveListener(
             try{
                 check(Microphone.claim(this@LiveListener))
                 Microphone.read(ctx){rec->
-                    val frame=ShortArray(320)
-                    val gate=SpeechGate.from(ctx)
+                    val frame=ShortArray(512)
+                    val interrupt=ctx.option("voiceInterrupt",false)
+                    NeuralGate.from(ctx).use { gate->
                     var headphones=false
                     var count=0
                     var cooldown=0
                     while(isActive){
                         val n=rec.read(frame,0,frame.size)
                         check(n>0)
-                        if(count++%25==0){
+                        if(count++%12==0){
+                            val before=gate.capturing
+                            gate.route(rec.routedDevice)
+                            if(before && !gate.capturing)main.post{if(job!=null)onHearing(false)}
                             InputProfile.route=InputProfile.describe(rec.routedDevice)
                             headphones=Speaker.headphonesConnected(ctx)
                         }
-                        if(Speaker.isSpeaking() && !headphones)cooldown=16
+                        val speaking=Speaker.isSpeaking() || replyInProgress()
+                        gate.barge=speaking
+                        if(speaking && (!headphones || !interrupt))cooldown=if(headphones)4 else 9
                         if(cooldown>0){
                             cooldown--
                             if(gate.capturing)main.post{if(job!=null)onHearing(false)}
                             gate.reset()
+                            InputProfile.signal="Ответ"
                             continue
                         }
                         val active=gate.capturing
                         val pcm=gate.feed(frame,n)
+                        InputProfile.signal=gate.status
                         if(active!=gate.capturing){
                             val hearing=gate.capturing
                             main.post{if(job!=null){onHearing(hearing);if(hearing)onSpeechStart()}}
@@ -558,10 +572,14 @@ internal class LiveListener(
                         }
                     }
                 }
+                }
             }catch(e:CancellationException){throw e}
             catch(e:Exception){
                 Journal.record(ctx,"Live",e)
-                main.post{if(job!=null)onFailure()}
+                val message=if(e.message=="Silero" || e is ai.onnxruntime.OrtException)
+                    "Не удалось запустить Silero на этом устройстве. Для диктовки нажми микрофон."
+                    else "Микрофон Live недоступен. Проверь вход в Jarvis."
+                main.post{if(job!=null)onFailure(message)}
             }finally{Microphone.release(this@LiveListener)}
         }
         return true

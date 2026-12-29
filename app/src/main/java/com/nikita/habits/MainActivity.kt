@@ -398,6 +398,14 @@ fun App(repo: ItemRepository) {
     }
 
     LibraryWindow()
+    if(Mind.visible)DeskWindow{prompt->
+        if(!ctx.locked()){
+            assistant.draftInput=listOf(assistant.draftInput,prompt).filter{it.isNotBlank()}.joinToString("\n")
+            assistant.expanded=true
+            screen=Screen.Today
+            Mind.visible=false
+        }
+    }
     if (showEditor) ItemDialog(
         initial = editing,
         defaultType = newType,
@@ -1270,6 +1278,7 @@ fun AssistantSettingsSection(ctx: Context) {
             }
         }
     }
+    ModelFields(ctx,preset)
     if (preset == "router") {
         var modelId by remember{mutableStateOf(settings.routerModel)}
         OutlinedTextField(modelId,{modelId=it;settings.routerModel=it},
@@ -1290,12 +1299,12 @@ fun AssistantSettingsSection(ctx: Context) {
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         key, { key = it; settings.setKey(it) },
-        label = { Text(if(preset.startsWith("groq"))"Ключ Groq · чат и голос" else "Ключ выбранного провайдера") }, singleLine = true,
+        label = { Text(if(preset.startsWith("groq"))"Ключ Groq · чат и голос" else if(preset=="ollama")"Ключ прокси · необязательно" else "Ключ выбранного провайдера") }, singleLine = true,
         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(8.dp))
     if(!preset.startsWith("groq")){
-        Text("Для голосового ввода используется ключ Groq. Его можно задать в любой вкладке GPT-OSS.",color=Dim,fontSize=13.sp)
+        Text("Распознавание голоса выбирается отдельно в разделе «Маршруты и доступ».",color=Dim,fontSize=13.sp)
     }
     OutlinedTextField(
         name, { name = it; settings.userName = it },
@@ -1316,6 +1325,7 @@ fun AssistantSettingsSection(ctx: Context) {
     }
 
     Spacer(Modifier.height(20.dp))
+    ModelPanel(ctx)
     Text("характер", fontFamily = Mono, fontSize = 11.sp, color = Dim)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1329,7 +1339,7 @@ fun AssistantSettingsSection(ctx: Context) {
         label = { Text("Как должен говорить ассистент") },
         minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth()
     )
-    TextButton(onClick = { persona = Personas.BUTLER; settings.persona = "" }) { Text("Сбросить к стандартному") }
+    TextButton(onClick = { persona = Personas.NATURAL; settings.persona = "" }) { Text("Вернуть адаптивный стиль") }
     Text("Манеру можно поменять и словами: «Джарвис, говори короче».", fontSize = 12.sp, color = Dim)
 }
 

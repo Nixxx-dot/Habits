@@ -10,10 +10,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Ошибка, текст которой можно показать пользователю. */
-class AiException(val userMessage: String) : Exception(userMessage)
+class AiException(val userMessage: String,val retryable:Boolean=false) : Exception(userMessage)
 
-data class ToolCall(val id: String, val name: String, val args: String)
-data class AiResult(val text: String?, val toolCalls: List<ToolCall>)
+data class ToolCall(val id: String, val name: String, val args: String,val extra:JSONObject?=null)
+data class AiResult(val text: String?, val toolCalls: List<ToolCall>,val tokens:Int=0)
 
 /** Всё, что касается нейросети, живёт здесь. Чтобы подключить другого провайдера, правится только этот файл. */
 interface AiProvider {
@@ -24,6 +24,7 @@ interface AiProvider {
 class OpenAiCompatProvider(baseUrl:String,private val model:String,private val key:String,
     private val open:(URL)->HttpURLConnection={it.openConnection() as HttpURLConnection}
 ) : AiProvider {
+    internal var reasoning=false
     private val base = baseUrl.trim().trimEnd('/')
 
     override suspend fun chat(messages: List<JSONObject>, tools: JSONArray?, onPhrase:(suspend (String)->Unit)?): AiResult = withContext(Dispatchers.IO) {
@@ -34,13 +35,14 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
             .put("messages", JSONArray(messages))
             .put("temperature", 0.3)
         if (tools != null && tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
-        if (base.contains("groq")) body.put("reasoning_effort", "low")
+        if (base=="https://api.groq.com/openai/v1" && model.startsWith("openai/gpt-oss"))
+            body.put("reasoning_effort",if(reasoning)"medium" else "low")
 
         if(onPhrase!=null)body.put("stream",true)
         try {
             post("$base/chat/completions",body,onPhrase)
         } catch(e:IOException){
-            throw AiException("Нет связи с сервером. Проверь интернет.")
+            throw AiException("Нет связи с сервером. Проверь интернет.",true)
         } catch(e:org.json.JSONException){
             throw AiException("Неожиданный ответ модели.")
         }
@@ -51,7 +53,7 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
         try {
             c.instanceFollowRedirects=false
             c.requestMethod = "POST"
-            c.connectTimeout = 15_000
+            c.connectTimeout = 8000
             c.readTimeout = 60_000
             c.doOutput = true
             c.setRequestProperty("Authorization", "Bearer $key")
@@ -80,7 +82,7 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
                     429 -> "Достигнут лимит запросов. Подожди минуту и повтори."
                     in 500..599 -> "Сервер сейчас недоступен. Попробуй позже."
                     else -> "Модель отклонила запрос · $code"
-                }
+                },code==429 || code==408 || code in 500..599
             )
         } finally {
             c.disconnect()
@@ -88,7 +90,8 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
     }
 
     private fun parse(raw: String): AiResult {
-        val msg = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        val response=JSONObject(raw)
+        val msg = response.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
         val text = if (msg.isNull("content")) null else msg.getString("content")
         val calls = mutableListOf<ToolCall>()
         val arr = msg.optJSONArray("tool_calls")
@@ -96,10 +99,10 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
             for (i in 0 until arr.length()) {
                 val c = arr.getJSONObject(i)
                 val f = c.getJSONObject("function")
-                calls.add(ToolCall(c.optString("id", "call_$i"), f.getString("name"), f.optString("arguments", "{}")))
+                calls.add(ToolCall(c.optString("id", "call_$i"), f.getString("name"), f.optString("arguments", "{}"),c.optJSONObject("extra_content")))
             }
         }
-        return AiResult(text, calls)
+        return AiResult(text, calls,response.optJSONObject("usage")?.optInt("total_tokens")?:0)
     }
 }
 
@@ -109,13 +112,15 @@ object AiPresets {
     val all = listOf(
         AiPreset("groq120", "GPT-OSS 120B", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "groq"),
         AiPreset("groq20", "GPT-OSS 20B", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "groq"),
+        AiPreset("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.6-flash", "gemini"),
+        AiPreset("ollama", "Ollama", "http://127.0.0.1:11434/v1", "qwen3:4b", "ollama"),
         AiPreset("router", "OpenRouter", "https://openrouter.ai/api/v1", "", "router"),
         AiPreset("custom", "Другой", "", "", "custom"),
     )
 }
 
 /** Настройки ассистента. Хранятся только на этом телефоне. */
-class AiSettings(ctx: Context) {
+class AiSettings(private val ctx: Context) {
     private val p = ctx.getSharedPreferences("ai", Context.MODE_PRIVATE)
 
     var presetId: String
@@ -145,15 +150,15 @@ class AiSettings(ctx: Context) {
 
     fun setKey(v: String) { p.edit().putString("key_" + preset.keyId, v).apply() }
 
-    /** Ключ Groq нужен для голосового ввода независимо от выбранной модели. */
+    /** Ключ для Groq Whisper. */
     fun groqKey(): String = (p.getString("key_groq", "") ?: "").trim()
 
-    /** Манера речи ассистента. Пусто: стиль по умолчанию (дворецкий). */
+    /** Манера речи ассистента. Пусто: адаптивный стиль. */
     var persona: String
         get() = p.getString("persona", "") ?: ""
         set(v) { p.edit().putString("persona", v).apply() }
 
-    fun personaText(): String = persona.ifBlank { Personas.BUTLER }
+    fun personaText(): String = persona.ifBlank { Personas.NATURAL }
 
     var ttsVolume: Float
         get() = p.getFloat("tts_volume", 1.0f)
@@ -182,27 +187,14 @@ class AiSettings(ctx: Context) {
         get() = p.getString("tts_engine", "") ?: ""
         set(v) { p.edit().putString("tts_engine", v).apply() }
 
-    fun provider(): AiProvider {
-        val pr = preset
-        return if (pr.id == "custom") OpenAiCompatProvider(customBase, customModel, key())
-        else if(pr.id=="router"){
-            if(routerModel.isBlank())throw AiException("Укажи идентификатор модели OpenRouter.")
-            OpenAiCompatProvider(pr.baseUrl,routerModel,key())
-        }else OpenAiCompatProvider(pr.baseUrl, pr.model, key())
-    }
+    fun provider():AiProvider=Models.provider(ctx,Lane.TALK)
 
-    /** Проверка ключа и связи. */
-    suspend fun test(): String = try {
-        provider().chat(listOf(JSONObject().put("role", "user").put("content", "Ответь одним словом: ок")), null)
-        "Работает"
-    } catch (e: AiException) {
-        e.userMessage
-    } catch (e: Exception) {
-        "Ошибка: ${e.message}"
-    }
+    suspend fun test():String=Models.check(ctx,presetId)
+
 }
 
 object Personas {
+    const val NATURAL="Ты Джарвис из 4LIFE. Говори на ты, по-русски, живо и прямо. Подхватывай мысль, допускай короткие фразы, уместную шутку или паузу. Не копируй сленг и не играй роль. Учитывай поправки и реакцию собеседника. Без дежурных похвал, отчётов и навязчивых вопросов. Время в расписании пиши цифрами."
     const val BUTLER =
         "Ты Джарвис: личный дворецкий хозяина и ассистент его ежедневника 4LIFE. " +
         "Говори по-русски, на «вы», вежливо и с сухим, едва заметным остроумием. " +
@@ -211,6 +203,7 @@ object Personas {
         "Обращайся к хозяину по имени, но не в каждой фразе. Отвечай коротко: одна-две фразы."
 
     val presets: List<Pair<String, String>> = listOf(
+        "По ходу общения" to NATURAL,
         "Дворецкий" to BUTLER,
         "Строгий" to "Ты ассистент ежедневника 4LIFE. Говори по-русски, на «вы», сухо и по делу, без шуток и вежливых вступлений. Одна короткая фраза, только суть.",
         "Друг" to "Ты ассистент ежедневника 4LIFE. Говори по-русски, на «ты», тепло и по-дружески, с лёгким юмором и поддержкой. Коротко: одна-две фразы.",

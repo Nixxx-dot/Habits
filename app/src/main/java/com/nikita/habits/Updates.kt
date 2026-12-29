@@ -192,7 +192,7 @@ internal object Updates {
     val r=Updates.latest
     val newer=r!=null && r.code>BuildConfig.VERSION_CODE
     Fold(if(newer) "Обновления · доступна ${r?.version}" else "Обновления"){
-        Text("4LIFE 1.7 · Intelligence & Awareness\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
+        Text("4LIFE 1.9 · Jarvis\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
         Fold("Подпись установленной версии"){
             val signature=remember{Updates.signerLabel(c)}
             Text("Сравни SHA-256 сертификата с certificate SHA-256 в шаге Sign and verify APK в Actions.",color=Dim)

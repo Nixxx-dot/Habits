@@ -246,7 +246,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         a.liveOn && a.liveHearing -> "Слышу тебя"
         speaking -> "Говорю"
         a.busy -> "Думаю…"
-        a.liveOn -> "Слушаю · "+InputProfile.route
+        a.liveOn -> InputProfile.signal+" · "+InputProfile.route
         else -> null
     }
     fun close(){
@@ -256,8 +256,8 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
         a.expanded=false
         a.full=false
     }
-    BackHandler(enabled=open && !Knowledge.show){close()}
-    LaunchedEffect(Knowledge.show){if(Knowledge.show){focus.clearFocus();a.stopLive()}}
+    BackHandler(enabled=open && !Knowledge.show && !Mind.visible){close()}
+    LaunchedEffect(Knowledge.show,Mind.visible){if(Knowledge.show || Mind.visible){focus.clearFocus();a.stopLive()}}
     Column(modifier.fillMaxWidth().padding(horizontal=if(open)14.dp else 18.dp)){
         if(!open){
             var mode by remember(Controls.revision){ mutableStateOf(Modes.selected(ctx)) }

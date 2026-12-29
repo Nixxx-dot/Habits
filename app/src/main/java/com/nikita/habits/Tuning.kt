@@ -44,6 +44,7 @@ internal class Tuning(private val c:Context){
         return try{
             val p=Controls.plan(c,values)
             clear()
+            Agency.limit(c,Area.SETUP,p.describe())?.let{return it}
             proposal=p
             at=p.at
             val impacts=buildList{
@@ -58,7 +59,7 @@ internal class Tuning(private val c:Context){
     fun decide(yes:Boolean):String{
         val p=proposal
         clear()
-        if(!yes || p==null)return "Оставил настройки как были."
+        if(!yes || p==null || Agency.get(c,Area.SETUP)<2)return "Оставил настройки как были."
         return runCatching{Controls.apply(c,p)}.getOrElse{it.message?:"Настройки не изменены."}
     }
     fun model(calls:List<ToolCall>):String{
@@ -256,7 +257,8 @@ internal class Tuning(private val c:Context){
         if("точное распознавание" in t)put("whisper",if(off)"fast" else "accurate")
         if("турбо" in t && ("лайв" in t || "диалог" in t)){put("whisper","accurate");put("fastLive",flag)}
         if("обработку речи" in t || "обработка речи" in t)put("inputMode",if(off)"mic" else "speech")
-        if("чувствительност" in t || "тихий голос" in t)put("sensitivity",if(off || "сниз" in t || "обычн" in t)"normal" else "high")
+        if("перебив" in t)put("voiceInterrupt",if(off || "не перебив" in t)"off" else "on")
+        if("чувствительност" in t || "тихий голос" in t)put(if("гарнитур" in t || "наушник" in t)"headsetSensitivity" else "sensitivity",if(off || "сниз" in t || "обычн" in t)"normal" else "high")
         if("склейку фраз" in t || "склеивать реплики" in t || "объединение фраз" in t)put("voiceJoin",flag)
         if("потоковую речь" in t || "озвучку по фразам" in t || "потоковую озвучку" in t)put("voiceStream",flag)
         if("приглушение музыки" in t)put("tts_duck",flag)
@@ -321,6 +323,6 @@ internal class Tuning(private val c:Context){
     }
     companion object{
         val spec by lazy{JSONObject("""{"type":"function","function":{"name":"propose_settings","description":"Предложить один пакет настроек для просмотра. Только по просьбе. Не применять. Все значения строки.","parameters":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}},"required":["changes"]}}}""")}
-        fun relevant(t:String)=Regex("настро|уведомлен|микрофон|озвуч|частот|темп|поведен|подсказ|шрифт|главн|внешн|стиль|характер|автоматизац|интерфейс|самостоятельн|распознаван|параметр|сводк|просып|ложусь|режим сна|лайв|live|блоки|экран|галочк|пауз|наушник|сделай так чтобы|подстрой|голос|говори|функци").containsMatchIn(t)
+        fun relevant(t:String)=Regex("перебив|настро|уведомлен|микрофон|озвуч|частот|темп|поведен|подсказ|шрифт|главн|внешн|стиль|характер|автоматизац|интерфейс|самостоятельн|распознаван|параметр|сводк|просып|ложусь|режим сна|лайв|live|блоки|экран|галочк|пауз|наушник|сделай так чтобы|подстрой|голос|говори|функци").containsMatchIn(t)
     }
 }

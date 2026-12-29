@@ -23,7 +23,7 @@ internal fun Context.trait(t:Trait)=prefs(this).getString("trait."+t.name,null)?
 internal fun behavior(c:Context):String=buildString{
     append("Манера общения. Эти настройки уточняют стиль выше. ")
     for(t in Trait.values()){
-        val i=c.trait(t)
+        val i=Mind.effective(c,t)
         if(t!=Trait.Autonomy && (i!=1 || t==Trait.Initiative))
             append(t.label+" — "+listOf(t.low,t.medium,t.high)[i]+". ")
     }
