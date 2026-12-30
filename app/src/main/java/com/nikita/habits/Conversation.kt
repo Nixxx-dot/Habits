@@ -11,6 +11,7 @@ import org.json.JSONObject
 /** All calls enter on the main thread. A service can outlive an activity. */
 internal object Conversation {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    var open by mutableStateOf(false)
     private var instance: AssistantController? = null
     var revision by mutableIntStateOf(0)
         private set

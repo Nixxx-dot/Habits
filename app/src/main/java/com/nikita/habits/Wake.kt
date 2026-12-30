@@ -313,9 +313,10 @@ class WakeService:Service(){
                 }
                 if(Microphone.manual)continue
                 val safe=if(!restricted && locked())"Разблокируй телефон для просмотра ответа." else answer
-                if(!restricted)lastAnswer=safe else lastAnswer=""
+                val personal=DeviceSkills.privateInput(normalized) || normalized.startsWith("прочитай сообщения")
+                lastAnswer=if(!restricted && !personal)safe else ""
                 if(JarvisCommands.parse(normalized)!=JarvisCommand.STOP_SPEAKING)
-                    respond(safe,restricted && normalized in schedulePhrases,output.delivered,trace)
+                    respond(safe,restricted && normalized in schedulePhrases,output.delivered || (online && personal),trace)
                 trace.complete()
                 follow=WakeWindow.afterReply(online,policy.getBoolean("follow",true),Microphone.manual)
             }catch(e:CancellationException){throw e}

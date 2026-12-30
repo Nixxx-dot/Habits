@@ -25,6 +25,7 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
     private val open:(URL)->HttpURLConnection={it.openConnection() as HttpURLConnection}
 ) : AiProvider {
     internal var reasoning=false
+    internal var deep=false
     private val base = baseUrl.trim().trimEnd('/')
 
     override suspend fun chat(messages: List<JSONObject>, tools: JSONArray?, onPhrase:(suspend (String)->Unit)?): AiResult = withContext(Dispatchers.IO) {
@@ -36,7 +37,7 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
             .put("temperature", 0.3)
         if (tools != null && tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
         if (base=="https://api.groq.com/openai/v1" && model.startsWith("openai/gpt-oss"))
-            body.put("reasoning_effort",if(reasoning)"medium" else "low")
+            body.put("reasoning_effort",if(deep)"high" else if(reasoning)"medium" else "low")
 
         if(onPhrase!=null)body.put("stream",true)
         try {
@@ -77,9 +78,10 @@ class OpenAiCompatProvider(baseUrl:String,private val model:String,private val k
             }
             throw AiException(
                 when (code) {
-                    401, 403 -> "Ключ не подошёл. Проверь его в настройках."
+                    401 -> "Ключ не подошёл. Проверь его в настройках."
+                    403 -> "Провайдер отказал в доступе. Проверь ключ, регион и доступ к модели."
                     404 -> "Адрес или модель не найдены. Проверь настройки."
-                    429 -> "Достигнут лимит запросов. Подожди минуту и повтори."
+                    429 -> "Исчерпан лимит запросов. Проверь минутную и суточную квоту."
                     in 500..599 -> "Сервер сейчас недоступен. Попробуй позже."
                     else -> "Модель отклонила запрос · $code"
                 },code==429 || code==408 || code in 500..599
@@ -112,9 +114,10 @@ object AiPresets {
     val all = listOf(
         AiPreset("groq120", "GPT-OSS 120B", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "groq"),
         AiPreset("groq20", "GPT-OSS 20B", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "groq"),
-        AiPreset("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.6-flash", "gemini"),
+        AiPreset("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash", "gemini"),
+        AiPreset("geminiLite", "Gemini Lite", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite", "gemini"),
         AiPreset("ollama", "Ollama", "http://127.0.0.1:11434/v1", "qwen3:4b", "ollama"),
-        AiPreset("router", "OpenRouter", "https://openrouter.ai/api/v1", "", "router"),
+        AiPreset("router", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", "router"),
         AiPreset("custom", "Другой", "", "", "custom"),
     )
 }

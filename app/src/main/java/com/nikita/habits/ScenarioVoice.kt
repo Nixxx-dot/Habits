@@ -9,7 +9,7 @@ internal object SceneVoice{
     private val hours=listOf("ноль","час","два","три","четыре","пять","шесть","семь","восемь","девять","десять","одиннадцать","двенадцать")
     private val after=listOf("нуля","часа","двух","трех","четырех","пяти","шести","семи","восьми","девяти","десяти","одиннадцати","двенадцати")
     private val confidential=Regex("""^(ответь в |напиши (?:смс |sms |на номер |[0-9])|позвони |набери (?:на номер |[0-9])|отправь (?:смс|sms|сообщение) )""")
-    fun redact(text:String)=if(confidential.containsMatchIn(norm(text)))"Личная команда для телефона" else text
+    fun redact(text:String)=if(confidential.containsMatchIn(norm(text)) || DeviceSkills.privateInput(norm(text)))"Личная команда для телефона" else text
     private fun time(raw:String):String?{
         val p=raw.split(" ")
         var h=p.first().toIntOrNull()?:maxOf(hours.indexOf(p.first()),after.indexOf(p.first()))
@@ -148,7 +148,7 @@ internal object SceneVoice{
             t.startsWith("открой ") || t.startsWith("запусти ") || t.startsWith("включи навигатор")->{
                 val name=t.substringAfter(" ")
                 val pkg=Phone.resolve(c,name)?:if(name=="музыку")Phone.resolve(c,"музыка") else null
-                if(pkg==null)return "Не нашёл однозначного приложения. Задай псевдоним в «Сценарии → Действия»."
+                if(pkg==null)return "Уточни название приложения. Если нужно, я могу запомнить его в «Сценариях»."
                 Step(Act.OPEN,pkg)
             }
             else ->return null

@@ -32,7 +32,7 @@ internal object Phone{
         val apps=apps(c)
         val alias=apps.filter{(pkg,_)->aliases(c,pkg).split(',').any{norm(it)==n}}
         if(alias.isNotEmpty())return alias.singleOrNull()?.first
-        return apps.singleOrNull{(pkg,name)->norm(name)==n || pkg==text}?.first
+        return AppMatch.single(AppMatch.rank(text,apps))
     }
     fun open(c:Context,intent:Intent):Boolean=runCatching{
         if(c.locked())return false

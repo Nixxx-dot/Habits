@@ -30,7 +30,7 @@ internal object Models {
     private fun preset(id:String)=AiPresets.all.firstOrNull{it.id==id}?:throw AiException("Выбери модель в настройках.")
     fun label(id:String)=AiPresets.all.firstOrNull{it.id==id}?.label?:if(id=="cloudflare")"Cloudflare" else "Groq"
     fun lane(input:String,voice:Boolean)=when{
-        input.length>400 || Regex("подробно|сравни|продумай|обоснуй|разбери|проанализируй|объясни|составь план|почему ты|поспорь|исследуй",RegexOption.IGNORE_CASE).containsMatchIn(input)->Lane.STUDY
+        input.length>400 || Regex("подумай|поглубже|подробно|сравни|продумай|обоснуй|разбери|проанализируй|объясни|составь план|почему ты|поспорь|исследуй",RegexOption.IGNORE_CASE).containsMatchIn(input)->Lane.STUDY
         voice->Lane.LIVE
         else->Lane.TALK
     }
@@ -71,7 +71,7 @@ internal object Models {
             .distinct().filter{id->AiPresets.all.any{it.id==id} && requires.all{allow(c,id,it)}}
     }
     private fun stats(c:Context)=c.getSharedPreferences("jarvis_usage19",0)
-    private fun bucket(id:String)=when{ id.startsWith("groq")->"groq";else->id }
+    private fun bucket(id:String)=when{ id.startsWith("groq")->"groq";id.startsWith("gemini")->"gemini";else->id }
     private fun prefix(id:String)=bucket(id)+"."
     private fun today(c:Context,id:String)=stats(c).getString(prefix(id)+"day",null)==LocalDate.now().toString()
     private fun used(c:Context,id:String,key:String)=if(today(c,id))stats(c).getLong(prefix(id)+key,0) else 0L
@@ -119,10 +119,16 @@ internal object Models {
                 val start=voiceNow()
                 try{
                     val transport=factory(id)
-                    if(transport is OpenAiCompatProvider)transport.reasoning=lane==Lane.STUDY || lane==Lane.NIGHT
+                    if(transport is OpenAiCompatProvider){
+                        val request=messages.lastOrNull{it.optString("role")=="user"}?.optString("content").orEmpty().take(2000)
+                        val effort=policy(c).getString("effort","auto")
+                        transport.deep=effort=="high" || (effort=="auto" && (lane==Lane.STUDY ||
+                            Regex("подумай|поглубже|тщательно|не спеши",RegexOption.IGNORE_CASE).containsMatchIn(request)))
+                        transport.reasoning=effort=="medium" || (effort=="auto" && (lane==Lane.NIGHT || request.length>220))
+                    }
                     claim(c,id,lane,input)
                     claimed=true
-                    val cb:(suspend (String)->Unit)?=if(onPhrase==null || (id=="gemini" && tools!=null))null else {s->emitted=true;onPhrase(s)}
+                    val cb:(suspend (String)->Unit)?=if(onPhrase==null || (id.startsWith("gemini") && tools!=null))null else {s->emitted=true;onPhrase(s)}
                     val result=transport.chat(messages,tools,cb)
                     bound=id
                     val exact=result.tokens>0
@@ -211,7 +217,8 @@ internal object Models {
         visualTransformation=if(secret)PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
 }
 @Composable internal fun ModelFields(c:Context,id:String){
-    if(id!="gemini" && id!="ollama")return
+    if(id.startsWith("gemini") || id=="router"){ModelPicker21(c,id);return}
+    if(id!="ollama")return
     val p=AiPresets.all.first{it.id==id}
     if(id=="ollama"){
         ApiField(c,"ollama_base","Адрес · с /v1",p.baseUrl)
@@ -237,6 +244,13 @@ internal object Models {
     }
     Fold("Маршруты и доступ"){
         Text("Если ничего не менять, все задачи останутся у основной модели. Текст запроса и выбранный стиль получает каждая назначенная модель.",color=Dim,fontSize=13.sp)
+        var effort by remember{mutableStateOf(p.getString("effort","auto"))}
+        Text("GPT-OSS · глубина размышлений",color=Look.ink)
+        Row(Modifier.horizontalScroll(rememberScrollState())){
+            for((k,v) in mapOf("auto" to "Авто","low" to "Быстро","medium" to "Средне","high" to "Глубоко"))
+                SelChip(v,effort==k){effort=k;Models.update(c){putString("effort",k)}}
+        }
+        Text("В авто скажи «Подумай поглубже», чтобы дать модели больше времени.",color=Dim,fontSize=13.sp)
         for(lane in Lane.values())chooser("lane."+lane.name,lane.title,listOf("")+ids)
         chooser("backup","Резерв для чата и голоса",listOf("")+ids,empty="Без резерва")
         Text("Резерв получает тот же запрос и разрешённый контекст при сбое связи или исчерпании лимита. После начала ответа переключения нет.",color=Dim,fontSize=13.sp)
@@ -252,7 +266,7 @@ internal object Models {
             Text("Проверка отправляет один короткий запрос. Лимит в токенах ограничивает старт запросов, ответ может превысить его. Пустое поле снимает ограничение. Знак ≈ означает оценку по длине текста.",fontSize=13.sp,color=Dim)
             val scope=rememberCoroutineScope()
             for(m in AiPresets.all.distinctBy{it.keyId}){
-                val id=if(m.keyId=="groq" && AiSettings(c).presetId=="groq20")"groq20" else m.id
+                val id=if(m.keyId==AiSettings(c).preset.keyId)AiSettings(c).presetId else m.id
                 Fold(if(m.keyId=="groq")"Groq · обе модели" else m.label){
                     var status by remember{mutableStateOf("")}
                     Text(Models.usage(c,id),color=Look.ink)

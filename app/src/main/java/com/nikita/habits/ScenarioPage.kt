@@ -392,18 +392,7 @@ private fun Context.hint(s:String){Toast.makeText(this,s,Toast.LENGTH_SHORT).sho
             TextButton({p.edit().remove("place."+n).apply();names=Places.names(c)}){Text("Удалить")}
         }}
     }
-    Fold("Системный помощник"){
-        Note("Если прошивка поддерживает выбор помощника, назначь Jarvis. Системный жест откроет запрос на голосовой диалог.")
-        PermRow("Выбрать помощника Android"){
-            val role=if(Build.VERSION.SDK_INT>=29)runCatching{
-                val m=c.getSystemService(RoleManager::class.java)
-                if(m.isRoleAvailable(RoleManager.ROLE_ASSISTANT) && !m.isRoleHeld(RoleManager.ROLE_ASSISTANT))
-                    m.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT) else null
-            }.getOrNull() else null
-            if((role==null || !Phone.open(c,role)) && !Phone.open(c,Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)))
-                Phone.open(c,Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
-        }
-    }
+    Fold("Системный помощник"){AssistantRole21(c)}
     Fold("Доступы Android"){
         fun settings(action:String,uri:Boolean=false){
             val i=Intent(action)

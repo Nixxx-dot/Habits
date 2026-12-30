@@ -92,6 +92,7 @@ internal object Updates {
     }
 
     private class DifferentSigner:Exception()
+    private class ApkIssue(val hint:String):Exception()
     @Suppress("DEPRECATION")
     fun signerLabel(c:Context):String=runCatching{
         val flags=if(Build.VERSION.SDK_INT>=28)PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
@@ -108,10 +109,14 @@ internal object Updates {
         val flags=if(Build.VERSION.SDK_INT>=28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         fun PackageInfo.signers()=if(Build.VERSION.SDK_INT>=28) signingInfo?.apkContentsSigners?.toSet() else signatures?.toSet()
         val current=pm.getPackageInfo(c.packageName,flags)
-        val apk=requireNotNull(pm.getPackageArchiveInfo(file.absolutePath,flags))
+        val apk=pm.getPackageArchiveInfo(file.absolutePath,flags)
+            ?:throw ApkIssue("Android не распознал загруженный APK. Скачай заново из Actions.")
         val code=if(Build.VERSION.SDK_INT>=28) apk.longVersionCode else apk.versionCode.toLong()
-        require(apk.packageName==c.packageName && code==r.code.toLong() && code>BuildConfig.VERSION_CODE && apk.versionName==r.version)
-        require(!current.signers().isNullOrEmpty() && !apk.signers().isNullOrEmpty())
+        if(apk.packageName!=c.packageName)throw ApkIssue("Это APK другого приложения.")
+        if(code<=BuildConfig.VERSION_CODE)throw ApkIssue("Уже установлена эта или более новая сборка.")
+        if(code!=r.code.toLong() || apk.versionName!=r.version)throw ApkIssue("Номер APK отличается от тега релиза. Обнови список.")
+        if(current.signers().isNullOrEmpty() || apk.signers().isNullOrEmpty())
+            throw ApkIssue("Android не вернул сертификат APK. Проверить подпись не удалось.")
         if(current.signers()!=apk.signers())throw DifferentSigner()
     }
 
@@ -152,7 +157,7 @@ internal object Updates {
                     hash.update(buffer,0,n)
                 }
             }
-            require(hash.digest().joinToString(""){"%02x".format(it)}==expected)
+            if(hash.digest().joinToString(""){"%02x".format(it)}!=expected)throw ApkIssue("Контрольная сумма APK не совпала. Повтори загрузку.")
             verify(c,file,r)
         } catch(e:Exception){ file.delete(); throw e }
         return file
@@ -171,17 +176,25 @@ internal object Updates {
             }
             status="Сохраняю резервную копию…"
             withContext(Dispatchers.IO){ Maintenance.save(c,repo,"update") }
+            status="Открываю установщик Android…"
             val uri=FileProvider.getUriForFile(c,"${c.packageName}.updates",file)
             c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             status="Подтверди обновление в системном окне."
         } catch(e:CancellationException){ status="Загрузка прервана"; throw e }
+        catch(e:ApkIssue){status=e.hint}
         catch(e:DifferentSigner){
             status="У APK другой сертификат. Установка остановлена. Проверь ключ в Actions и сохрани внешнюю копию данных до переустановки."
         }
         catch(e:Exception){
             Journal.record(c,"APK",e)
-            status=if(status.startsWith("Сохраняю")) "Ошибка резервного копирования. Установка остановлена." else "Не удалось загрузить, проверить или открыть APK. Проверь сеть, свободное место и подпись."
+            status=when{
+                status.startsWith("Сохраняю")->"Не удалось сохранить копию. Установка остановлена."
+                status.startsWith("Открываю")->"Установщик Android не открылся. Открой APK своего запуска Actions через «Файлы»."
+                status.startsWith("Разреши")->"Разреши установку для 4LIFE в настройках телефона и повтори."
+                e is java.io.IOException->"Загрузка APK прервана. Проверь соединение и место на телефоне."
+                else->"Не удалось проверить файл релиза. Обнови список или скачай APK из своего запуска Actions."
+            }
         } finally { downloading=false }
     }
 }
@@ -192,7 +205,7 @@ internal object Updates {
     val r=Updates.latest
     val newer=r!=null && r.code>BuildConfig.VERSION_CODE
     Fold(if(newer) "Обновления · доступна ${r?.version}" else "Обновления"){
-        Text("4LIFE 1.9 · Jarvis\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
+        Text("4LIFE 2.1 · Agency\nСборка ${BuildConfig.VERSION_NAME}  ·  ${BuildConfig.VERSION_CODE}")
         Fold("Подпись установленной версии"){
             val signature=remember{Updates.signerLabel(c)}
             Text("Сравни SHA-256 сертификата с certificate SHA-256 в шаге Sign and verify APK в Actions.",color=Dim)

@@ -212,6 +212,17 @@ fun App(repo: ItemRepository) {
         }
     }
     LaunchedEffect(Engine.revision){refresh()}
+    val assistant = remember { Conversation.get(ctx) }
+    LaunchedEffect(Conversation.open){
+        if(Conversation.open){
+            Conversation.open=false
+            if(Modules.enabled(ctx,Screen.Smart)){
+                screen=Screen.Today;showEditor=false
+                assistant.expanded=true;assistant.full=true
+                if(drawer.isOpen)drawer.close()
+            }
+        }
+    }
     LaunchedEffect(VoiceRequest.pending) {
         if (VoiceRequest.pending) {
             if(!Modules.enabled(ctx,Screen.Smart)){
@@ -252,7 +263,6 @@ fun App(repo: ItemRepository) {
         }
     }
 
-    val assistant = remember { Conversation.get(ctx) }
     LaunchedEffect(Conversation.revision){refresh()}
     LaunchedEffect(SectionSearch.route){SectionSearch.route?.let{screen=it.first}}
 
@@ -1279,11 +1289,6 @@ fun AssistantSettingsSection(ctx: Context) {
         }
     }
     ModelFields(ctx,preset)
-    if (preset == "router") {
-        var modelId by remember{mutableStateOf(settings.routerModel)}
-        OutlinedTextField(modelId,{modelId=it;settings.routerModel=it},
-            label={Text("Модель с поддержкой инструментов · автор/модель")},modifier=Modifier.fillMaxWidth(),singleLine=true)
-    }
     if (preset == "custom") {
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(

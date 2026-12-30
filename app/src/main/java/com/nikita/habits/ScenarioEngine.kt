@@ -39,6 +39,8 @@ internal object Engine{
         requests.removeAll{it.rule.id==id || id==null}
         if(id==null){
             draft=null
+            DeviceSkills.clear()
+            if(level(c)==0)Lens.stop()
             Alerts.reply=null
             result=""
             claims.clear()

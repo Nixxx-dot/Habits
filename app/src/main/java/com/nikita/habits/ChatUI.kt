@@ -235,7 +235,10 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
     }
 
     LaunchedEffect(VoiceRequest.pending) {
-        if (VoiceRequest.pending) { VoiceRequest.pending = false; if (!a.liveOn) toggleLive() }
+        if (VoiceRequest.pending) {
+            VoiceRequest.pending=false
+            if(!a.liveOn)toggleLive()
+        }
     }
     val speaking=Speaker.voicing
     val open=a.expanded || a.liveOn
@@ -286,6 +289,7 @@ fun AssistantHero(a: AssistantController, name: String, remaining: Int, modifier
                     }
                 }
                 a.messages.forEachIndexed{i,msg->ChatBubble(msg,{a.saveMessage(msg)}){a.undoLine(i)}}
+                ActionCards21(ctx)
                 if(Engine.draft!=null || Engine.requests.isNotEmpty() || Alerts.reply!=null)
                     OutlinedButton({a.stopLive();Engine.navigate=true}){Text("Проверить в сценариях →")}
                 a.review?.let{label->

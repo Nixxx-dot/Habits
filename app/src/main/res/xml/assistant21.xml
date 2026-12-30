@@ -1,0 +1,5 @@
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:recognitionService="com.nikita.habits.JarvisRecognition"
+    android:sessionService="com.nikita.habits.JarvisSession"
+    android:supportsAssist="true"
+    android:supportsLocalInteraction="false" />

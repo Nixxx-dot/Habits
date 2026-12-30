@@ -199,6 +199,7 @@ internal fun localCommand(c:Context,repo:ItemRepository,text:String):LocalReply?
         if(SectionSearch.match("База знаний",query)){
             Feature("База знаний","Заметки, ссылки и документы","Открыть →",null,action={Knowledge.open()})
         }
+        CompanionPanel(c)
         MicrophoneSettings()
         Fold("Планирование"){
         Text("Jarvis предложит время для задач без расписания и дел из «Входящих». На задачу без длительности заложит 30 минут. Встречи останутся на месте.",color=Dim)
